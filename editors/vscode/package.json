@@ -2,7 +2,7 @@
   "name": "mlwsvm",
   "displayName": "MLWSVM",
   "description": "MLWSVM assembly (.masm): highlighting, comments, brackets and folding; and debugging programs on MLWSVM, in assembly or in any language compiled to it (mlwsvm dap).",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "mlwsvm",
   "license": "MIT",
   "repository": {

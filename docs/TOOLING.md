@@ -378,7 +378,7 @@ highlights them (directives, instructions and their type suffixes, labels,
 registers, strings, numbers, signatures' types, a test's `; expect-stdout:`
 lines), knows `;` comments and brackets, folds `.func` and `.struct`, and
 declares the debugger. Package and install it with `npx @vscode/vsce package
---no-dependencies` and `code --install-extension mlwsvm-0.2.0.vsix` in that
+--no-dependencies` and `code --install-extension mlwsvm-0.2.1.vsix` in that
 directory, or copy it into `~/.vscode/extensions/`. Included files (`.inc`) are
 assembly too: `"files.associations": {"*.inc": "masm-mlwsvm"}` in a project's
 settings highlights them. The grammar is a TextMate grammar
@@ -413,8 +413,7 @@ vimspector#Launch()` (F5 with its mappings) in a `.masm` file:
 
 `editors/vim/` does for Vim what the extension does for VS Code. It provides:
 - filetype detection;
-- highlighting of the same elements as the grammar (and results written
-  without parentheses, `-> i64`);
+- highlighting of the same elements as the grammar;
 - `;` comments;
 - indentation in the repository's layout (four spaces; `let
   g:mlwsvm_recommended_style = 0` keeps your own settings);

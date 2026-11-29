@@ -80,7 +80,7 @@
       }
     },
     "directive": {
-      "match": "(?<![\\w.])\\.(?:alias|align|ascii|asciz|b|c|callback|const|cstruct|debug_format|elif|else|endf|endif|endm|endr|ends|endtry|equ|error|export|extension|extern|ffi_free|func|if|ifb|ifdef|ifnb|ifndef|import|include|irp|library|loc|local|macro|module|public|regs|reload|rept|requires|set|space|struct|try|zero)\\b",
+      "match": "(?<![\\w.])\\.(?:alias|align|ascii|asciz|b|c|callback|const|cstruct|debug_format|elif|else|endf|endif|endm|endr|ends|endtry|equ|error|export|extension|extern|f32|f64|ffi_free|func|i8|i16|i32|i64|if|ifb|ifdef|ifnb|ifndef|import|include|irp|library|loc|local|macro|module|public|regs|reload|rept|requires|set|space|struct|try|u8|u16|u32|u64|zero)\\b",
       "name": "keyword.control.directive.masm-mlwsvm"
     },
     "instruction": {
@@ -191,16 +191,16 @@
           "include": "#string"
         },
         {
-          "comment": "a parameter or result: [out] TYPE [name], after ( or ,",
-          "match": "([(,])\\s*(?:(out)\\s+)?((?:b|c|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|r|ref|p|ptr|big|dec|cstr|buf|usize|isize|void)(?:<[\\w$]+>)?)(?![\\w$])(?:\\s+([A-Za-z_$][\\w$]*))?",
+          "comment": "a parameter or result: [out] TYPE [name], after (, a comma or -> (a result without parentheses)",
+          "match": "(?<=[(,]|->)\\s*(?:(out)\\s+)?((?:b|c|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|r|ref|p|ptr|big|dec|cstr|buf|usize|isize|void)(?:<[\\w$]+>)?)(?![\\w$])(?:\\s+([A-Za-z_$][\\w$]*))?",
           "captures": {
-            "2": {
+            "1": {
               "name": "storage.modifier.masm-mlwsvm"
             },
-            "3": {
+            "2": {
               "name": "storage.type.masm-mlwsvm"
             },
-            "4": {
+            "3": {
               "name": "variable.parameter.masm-mlwsvm"
             }
           }
