@@ -44,7 +44,8 @@ typedef struct PP {
     StrMap consts;   /* name -> ConstDef* */
     StrMap readonly; /* names defined with .const (not .set) */
     StrMap included; /* realpath -> NULL */
-    VEC(char *) files;
+    StrVec files;
+    StrMap *missing; /* optional, owned by the module cache */
     const char *const *libpaths;
     size_t nlib;
     int uniq;

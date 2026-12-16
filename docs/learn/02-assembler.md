@@ -540,9 +540,11 @@ still hits:
     sha256_update(&h, text, len);
 ```
 
-An entry also lists every file the source included, with a hash of each,
-so editing `std/io.inc` invalidates it. A hit skips only the assembler: the
-module is still linked and verified, like any `.mlwso`. On the M5, a 940 KB
+An entry lists every file the source included, with a hash of each,
+so editing `std/io.inc` invalidates it. It also lists the paths searched
+before each match. Adding your own `std/io.inc` beside the program therefore
+invalidates an entry that used the library copy. A cache hit skips only the
+assembler. The VM still links and verifies the module. On the M5, a 940 KB
 program compiled from Lua starts in 10 ms instead of 38
 ([TOOLING.md](../TOOLING.md#module-cache)). `MLWSVM_CACHE` chooses the
 directory, and `--no-cache` turns it off. Run `sum.masm` with

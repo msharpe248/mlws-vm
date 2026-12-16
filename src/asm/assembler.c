@@ -2842,11 +2842,12 @@ static void asm_free(Asm *A) {
 }
 
 Module *assemble_file_deps(const char *path, const char *default_name, const char *const *libpaths, size_t nlib,
-                           char ***files, size_t *nfiles, MlwsError *err) {
+                           AsmDeps *deps, MlwsError *err) {
     Asm A;
     memset(&A, 0, sizeof A);
     A.err = err;
     pp_init(&A.pp, libpaths, nlib, err);
+    if (deps) A.pp.missing = &deps->missing;
     A.modname = xstrdup(default_name ? default_name : "main");
     Module *m = NULL;
     if (pp_run_file(&A.pp, path)) {
@@ -2857,10 +2858,9 @@ Module *assemble_file_deps(const char *path, const char *default_name, const cha
         }
         if (ok) m = finish(&A);
     }
-    if (m && files) {
-        *nfiles = A.pp.files.n;
-        *files = xcalloc(A.pp.files.n + 1, sizeof(char *));
-        for (size_t i = 0; i < A.pp.files.n; i++) (*files)[i] = xstrdup(A.pp.files.v[i]);
+    if (m && deps) {
+        deps->files = A.pp.files;
+        A.pp.files = (StrVec){0};
     }
     asm_free(&A);
     return m;
@@ -2868,7 +2868,7 @@ Module *assemble_file_deps(const char *path, const char *default_name, const cha
 
 Module *assemble_file(const char *path, const char *default_name, const char *const *libpaths, size_t nlib,
                       MlwsError *err) {
-    return assemble_file_deps(path, default_name, libpaths, nlib, NULL, NULL, err);
+    return assemble_file_deps(path, default_name, libpaths, nlib, NULL, err);
 }
 
 Module *assemble_text(const char *name, const char *text, const char *default_name, const char *const *libpaths,

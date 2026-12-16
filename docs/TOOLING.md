@@ -49,11 +49,13 @@ starts in 10 ms instead of 38 on the M5. An entry is found by a SHA-256 of the
 source text, the default module name (from the file name) and the running
 `mlwsvm` executable, so the same program written to a fresh temporary file
 each time still finds it, and a rebuilt VM never uses another build's entries.
-An entry also lists every file the source included, with a hash of its
-contents, and what their names were resolved against (the working directory,
-the source's directory, the program's directory and the library path): if any of them differs, the source
-is assembled again and the entry replaced. Backtraces name the file that was
-run, wherever the entry was made.
+An entry records the contents of each included file by hash, the working
+directory, the source's directory, the program's directory and the library
+path. It also records where the assembler looked before finding each include.
+If you add a local `settings.inc` that takes precedence over a library copy,
+the VM assembles the source again and replaces the entry, just as it does
+when you edit an included file. Backtraces name the file that was run,
+wherever the entry was made.
 
 With `--opt` ([OPTIMIZER.md](OPTIMIZER.md)), each module's optimized form is
 kept as well, found by a SHA-256 of the executable, the passes and the module

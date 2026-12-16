@@ -525,6 +525,23 @@ cp "$CDIR/src/prog.masm" "$CDIR/src/val.inc" "$CDIR/src2/"
 OUT=$(MLWSVM_CACHE="$CDIR/cache" $BIN run --opt 2 "$CDIR/src2/prog.masm")
 [ "$OUT" = 2 ] || fail "cache: --opt from another file printed '$OUT'"
 [ "$(ls "$CDIR/cache" | grep -c '\.mlwsc$')" = "$N" ] || fail "cache: the same program in another directory was optimized again"
+# An unchanged include can lose precedence to a new file. Keep the same
+# search path throughout, including for the nested lookup from sub/.
+mkdir "$CDIR/src/sub" "$CDIR/first" "$CDIR/last"
+printf '.include "sub/value.inc"\n.include "std/io.inc"\n.func main\n    PRINTLN_I VAL\n    ret 0\n.endf\n' > "$CDIR/src/order.masm"
+printf '.include "choice.inc"\n' > "$CDIR/src/sub/value.inc"
+check_include_order() {
+    OUT=$(MLWSVM_CACHE="$CDIR/cache" $BIN run -L "$CDIR/first" -L "$CDIR/last" "$CDIR/src/order.masm")
+    [ "$OUT" = "$1" ] || fail "cache: include search expected $1, got '$OUT'"
+}
+printf '.const VAL = 3\n' > "$CDIR/last/choice.inc"
+check_include_order 3
+printf '.const VAL = 4\n' > "$CDIR/first/choice.inc"
+check_include_order 4
+printf '.const VAL = 5\n' > "$CDIR/src/sub/choice.inc"
+check_include_order 5
+rm "$CDIR/src/sub/choice.inc"
+check_include_order 4
 rm -rf "${CDIR:?}"
 
 # mlwsvm lib: build, info, and what it refuses

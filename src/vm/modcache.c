@@ -7,8 +7,8 @@
  * and the source text. A compiler that writes the same program to a fresh
  * temporary file each time still hits. An entry holds the files the source
  * included, each with the SHA-256 of its contents, and what their
- * resolution depended on (the working directory, the source's directory and
- * the library path); a hit requires all of them to match. The module follows,
+ * resolution depended on (the working directory, the source's directory,
+ * the library path and the absence of earlier matches). The module follows,
  * in the .mlwso format.
  *
  * The directory is $MLWSVM_CACHE, else $XDG_CACHE_HOME/mlwsvm, else
@@ -32,7 +32,7 @@
 #include "../platform/platform.h"
 
 #define MODCACHE_MAGIC "MLWC"
-#define MODCACHE_VERSION 1
+#define MODCACHE_VERSION 2
 #define MODCACHE_MAX 512  /* entries; the oldest go when there are more */
 #define MODCACHE_KEEP 384 /* how many remain after a clean-up */
 
@@ -111,12 +111,19 @@ static Module *cache_read(const Dirs *lp, const char *entry, const char *path) {
     br_bytes(&r, magic, 4);
     bool ok = !r.err && !memcmp(magic, MODCACHE_MAGIC, 4) && br_u16(&r) == MODCACHE_VERSION;
     uint64_t ndeps = ok ? br_uleb(&r) : 0;
-    if (ok && ndeps) {
+    uint64_t nmissing = ok ? br_uleb(&r) : 0;
+    if (ok && (ndeps || nmissing)) {
         ByteBuf want = {0}; /* the context, as written: compared byte for byte */
         resolution_context(lp, path, &want);
         ok = r.n - r.pos >= want.n && !memcmp(r.b + r.pos, want.b, want.n);
         r.pos += ok ? want.n : 0;
         bb_free(&want);
+    }
+    /* A new file earlier in the search now wins, even if the old one is unchanged. */
+    for (uint64_t i = 0; ok && i < nmissing; i++) {
+        char *candidate = br_str(&r);
+        ok = candidate && !file_exists(candidate);
+        free(candidate);
     }
     for (uint64_t i = 0; ok && i < ndeps; i++) {
         char *dep = br_str(&r);
@@ -178,20 +185,24 @@ static void cache_trim(const char *dir) {
     free(names);
 }
 
-static void cache_write(const Dirs *lp, const char *dir, const char *entry, const char *path, Module *m, char **files,
-                        size_t nfiles) {
+static void cache_write(const Dirs *lp, const char *dir, const char *entry, const char *path, Module *m,
+                        const AsmDeps *deps) {
     ByteBuf b = {0};
     bb_bytes(&b, MODCACHE_MAGIC, 4);
     bb_u16(&b, MODCACHE_VERSION);
+    size_t nfiles = deps->files.n;
     bb_uleb(&b, nfiles ? nfiles - 1 : 0); /* files[0] is the source itself */
-    if (nfiles > 1) resolution_context(lp, path, &b);
+    bb_uleb(&b, deps->missing.n);
+    if (nfiles > 1 || deps->missing.n) resolution_context(lp, path, &b);
+    for (size_t i = 0; i < deps->missing.cap; i++)
+        if (deps->missing.keys[i]) bb_str(&b, deps->missing.keys[i]);
     for (size_t i = 1; i < nfiles; i++) {
         uint8_t h[32];
-        if (!file_hash(files[i], h)) {
+        if (!file_hash(deps->files.v[i], h)) {
             bb_free(&b);
             return;
         }
-        bb_str(&b, files[i]);
+        bb_str(&b, deps->files.v[i]);
         bb_bytes(&b, h, 32);
     }
     module_write(m, &b);
@@ -245,12 +256,12 @@ Module *modcache_assemble(VM *vm, const char *path, const char *default_name, co
     char *entry = path_join(dir, name);
     Module *m = cache_read(&lp, entry, path);
     if (!m) {
-        char **files = NULL;
-        size_t nfiles = 0;
-        m = assemble_file_deps(path, default_name, lp.v, lp.n, &files, &nfiles, err);
-        if (m) cache_write(&lp, dir, entry, path, m, files, nfiles);
-        for (size_t i = 0; i < nfiles; i++) free(files[i]);
-        free(files);
+        AsmDeps deps = {0};
+        m = assemble_file_deps(path, default_name, lp.v, lp.n, &deps, err);
+        if (m) cache_write(&lp, dir, entry, path, m, &deps);
+        for (size_t i = 0; i < deps.files.n; i++) free(deps.files.v[i]);
+        VEC_FREE(deps.files);
+        smap_free(&deps.missing);
     }
     free(entry);
     VEC_FREE(lp);
@@ -295,7 +306,7 @@ Module *modcache_optimize(VM *vm, Module *m) {
         m = c;
     } else {
         opt_module(m, &vm->opt, vm->opt_report);
-        cache_write(&none, dir, entry, m->source ? m->source : "", m, NULL, 0);
+        cache_write(&none, dir, entry, m->source ? m->source : "", m, &(AsmDeps){0});
     }
     free(entry);
     return m;
