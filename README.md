@@ -1,17 +1,43 @@
 # MLWSVM
 
-A portable virtual machine in the spirit of the JVM, but a **register machine**
-rather than a stack machine. It has variable-arity instructions (0–32 operands),
-25 addressing modes, an assembler with macros, a module loader with
-libraries, and checked memory safety. Processes share nothing, can reach other
-machines, can have their code replaced while they run, and can be limited to what
-they are granted. It is written in plain C11 with no
-required dependencies (libffi, if present, enables the FFI), so it builds
-anywhere a C compiler exists.
+MLWSVM is a **portable, register-based runtime for programming languages**.
+It combines native JIT compilation with lightweight, isolated processes that
+can exchange messages across machines and load new code while they run.
+
+If you're building a language, your compiler can emit readable `.masm` files
+and run them directly. The VM handles garbage collection, scheduling and
+debugging. The [Lua, Erlang and Lox compilers](https://github.com/msharpe248/mlws-compilers)
+use this approach.
+
+## Quick start
+
+[Download a prebuilt release](https://github.com/msharpe248/mlws-vm/releases/latest)
+or build from the repo root with `make` and a C11 compiler. Only the optional
+FFI needs libffi. See [Download](#download) for platform details and
+[Build and run](#build-and-run) for Windows build instructions.
+
+From the unpacked release or the repo root, try these examples.
+
+```sh
+./mlwsvm run examples/hello.masm
+./mlwsvm run --jit on examples/fib.masm
+./mlwsvm run examples/workers.masm
+```
+
+The first prints `Hello, MLWSVM!`. The second computes `fib(27) = 196418`
+with the JIT enabled. In [workers.masm](examples/workers.masm), four processes
+count primes in parallel. Worker 3 deliberately goes out of bounds. Its
+supervisor reports the failure and totals the other workers' results.
+
+[Write your first program](docs/GUIDE.md) · [Target MLWSVM from a compiler](docs/TARGETING.md) · [Embed it in C or C++](docs/EMBEDDING.md)
+
+## A look at the assembly
+
+Here is the recursive function from [fib.masm](examples/fib.masm).
+Each call gets its own registers, so the first result in `I2` survives
+the second call.
 
 ```asm
-.import std.io as io
-
 .func fib(i64 n) -> i64
     blt n, 2, base
     sub I1, n, 1
@@ -23,12 +49,6 @@ anywhere a C compiler exists.
 base:
     ret n
 .endf
-
-.func main
-    call fib (25) -> (I0)
-    call io.println_i (I0)
-    ret 0
-.endf
 ```
 
 ## Highlights
@@ -38,10 +58,11 @@ base:
   gets a fresh register window, so there are no caller/callee-saved conventions.
 * **Rich types** as instruction suffixes: `b c i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 r p big dec`.
   Narrow integers wrap correctly.
-* **Operands can be anything**: registers, literals, strings, `SP[42]`, `P1{13}`,
+* **25 addressing modes** include registers, literals, strings, `SP[42]`, `P1{13}`,
   `P0[I1*2+1]`, `[SP]+`, `-[SP]`, `@global[I3]`, `[FP[2]][3]`, `ARG[n]`, `LOC[n]`. Any
   operand can be in memory, including the destination.
-* **Variadic instructions**: `add I0, I1, I2, I3, 4, SP[0]`. Calls have multiple
+* **Variable arity** allows 0–32 operands per instruction, as in
+  `add I0, I1, I2, I3, 4, SP[0]`. Calls have multiple
   arguments and results: `call f (a, b) -> (q, r)`. Tail calls are supported.
 * **An assembler that is easy to hand-write and easy to target**: labels, numeric local
   labels, constants and expressions, macros with defaults, varargs and unique labels,
