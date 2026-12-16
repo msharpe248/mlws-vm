@@ -531,12 +531,13 @@ assembled once.
   (path, size and modification time, so a rebuilt VM never reads an older
   one's entries), the default module name and the source text. A compiler
   that writes the same program to a new temporary file each time still hits.
-* **An entry** (`<hash>.mlwsc`) is the magic `MLWC`, a version, the
-  included files, each with a SHA-256 of its contents, what their
-  resolution depended on (the working directory, the source's directory and
-  the search path), and then the module as a `.mlwso` image.
+* **An entry** (`<hash>.mlwsc`) starts with the magic `MLWC` and a version.
+  For includes it records the working directory, the source's directory,
+  the search path, every path tried before a match, and each included file
+  with a SHA-256 of its contents. The module follows as a `.mlwso` image.
 * **A hit** requires the same resolution context and the same hash for every
-  included file.
+  included file. Every earlier candidate must still be absent, since a new
+  file there would take precedence.
 * **Writing** goes to a temporary file that is renamed into place, so a
   reader never sees half an entry. Past 512 entries, the oldest are removed
   down to 384.

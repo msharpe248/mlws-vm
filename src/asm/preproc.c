@@ -505,6 +505,14 @@ static bool run_file(PP *pp, const char *path, const PLine *site) {
     return ok;
 }
 
+static char *include_candidate(PP *pp, const char *dir, const char *want) {
+    char *path = path_join(dir, want);
+    if (file_exists(path)) return path;
+    if (pp->missing) smap_put(pp->missing, path, NULL);
+    free(path);
+    return NULL;
+}
+
 static bool do_include(PP *pp, const PLine *ln, const LineHead *h) {
     TokVec toks = {0};
     if (!lex_rest(pp, ln, h->rest, &toks)) return false;
@@ -519,15 +527,10 @@ static bool do_include(PP *pp, const PLine *ln, const LineHead *h) {
         if (file_exists(want)) found = xstrdup(want);
     } else {
         char *dir = path_dirname(ln->loc.file);
-        char *cand = path_join(dir, want);
+        found = include_candidate(pp, dir, want);
         free(dir);
-        if (file_exists(cand)) found = cand;
-        else free(cand);
-        for (size_t i = 0; !found && i < pp->nlib; i++) {
-            cand = path_join(pp->libpaths[i], want);
-            if (file_exists(cand)) found = cand;
-            else free(cand);
-        }
+        for (size_t i = 0; !found && i < pp->nlib; i++)
+            found = include_candidate(pp, pp->libpaths[i], want);
     }
     if (!found) {
         pp_line_error(pp->err, ln, 0, "E_ASM_INCLUDE", "include file '%s' not found (searched the including file's directory and the library path)", want);

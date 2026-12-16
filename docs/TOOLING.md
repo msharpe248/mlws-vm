@@ -49,11 +49,13 @@ starts in 10 ms instead of 38 on the M5. An entry is found by a SHA-256 of the
 source text, the default module name (from the file name) and the running
 `mlwsvm` executable, so the same program written to a fresh temporary file
 each time still finds it, and a rebuilt VM never uses another build's entries.
-An entry also lists every file the source included, with a hash of its
-contents, and what their names were resolved against (the working directory,
-the source's directory, the program's directory and the library path): if any of them differs, the source
-is assembled again and the entry replaced. Backtraces name the file that was
-run, wherever the entry was made.
+An entry records the contents of each included file by hash, the working
+directory, the source's directory, the program's directory and the library
+path. It also records where the assembler looked before finding each include.
+If you add a local `settings.inc` that takes precedence over a library copy,
+the VM assembles the source again and replaces the entry, just as it does
+when you edit an included file. Backtraces name the file that was run,
+wherever the entry was made.
 
 With `--opt` ([OPTIMIZER.md](OPTIMIZER.md)), each module's optimized form is
 kept as well, found by a SHA-256 of the executable, the passes and the module
@@ -378,7 +380,7 @@ highlights them (directives, instructions and their type suffixes, labels,
 registers, strings, numbers, signatures' types, a test's `; expect-stdout:`
 lines), knows `;` comments and brackets, folds `.func` and `.struct`, and
 declares the debugger. Package and install it with `npx @vscode/vsce package
---no-dependencies` and `code --install-extension mlwsvm-0.2.0.vsix` in that
+--no-dependencies` and `code --install-extension mlwsvm-0.2.1.vsix` in that
 directory, or copy it into `~/.vscode/extensions/`. Included files (`.inc`) are
 assembly too: `"files.associations": {"*.inc": "masm-mlwsvm"}` in a project's
 settings highlights them. The grammar is a TextMate grammar
@@ -410,6 +412,29 @@ vimspector#Launch()` (F5 with its mappings) in a `.masm` file:
   }
 }
 ```
+
+`editors/vim/` does for Vim what the extension does for VS Code. It provides:
+- filetype detection;
+- highlighting of the same elements as the grammar;
+- `;` comments;
+- indentation in the repository's layout (four spaces; `let
+  g:mlwsvm_recommended_style = 0` keeps your own settings);
+- `%` between a block's directives, with matchit;
+- folding of `.func`, `.struct`, `.macro`, `.try`, `.if` and `.rept` blocks,
+  off until `:setlocal foldmethod=expr` (`let g:mlwsvm_folding = 1` for
+  every file).
+
+It takes `.masm` from Vim's own `masm` filetype, Microsoft's assembler. An
+`.inc` file is MLWSVM assembly when `.masm` files sit in its directory or the
+one above it. Install it as a package:
+
+```
+ln -s /path/to/mlws-vm/editors/vim ~/.vim/pack/mlwsvm/start/mlwsvm
+```
+
+For Neovim, link it into `~/.local/share/nvim/site/pack/mlwsvm/start/mlwsvm`.
+Alternatively, put `set runtimepath+=/path/to/mlws-vm/editors/vim` in
+`.vimrc` before `filetype plugin indent on`.
 
 ## Monitor: `--monitor`
 
