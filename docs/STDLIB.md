@@ -328,11 +328,15 @@ prefers wins, as in Perl: `a|ab` matches `a` in `ab`. `$` without `m` is the ver
 end of the text. After an empty match `regex.find_all` moves on a character, and
 an empty match next to the previous match counts.
 
-**Linear time.** The engine is a Pike VM: it follows every way of matching at
-once, so its work is proportional to the text's length times the pattern's, for
-any pattern and text. `(a|a)*b` cannot be made slow. That is why there are no
+**Linear time.** No way of matching is tried twice from one place, so a search's
+work is at most proportional to the text's length times the pattern's, for any
+pattern and text. `(a|a)*b` cannot be made slow. That is why there are no
 backreferences or lookaround, which raise `E_REGEX`. A match's work counts against
 the process's instruction quota, so a sandboxed program cannot hide in one.
+
+Most searches take about a nanosecond a byte, and one for a pattern that starts
+with fixed text, or with few characters, less. Compile a pattern once: the regex
+keeps what its searches build ([DESIGN.md](DESIGN.md)).
 
 `make check-regex` compares the engine with Python's `re` on 12,000 random patterns
 and texts: the same whole match every time, and the same groups but where a loop

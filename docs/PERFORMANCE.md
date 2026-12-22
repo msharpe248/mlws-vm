@@ -208,6 +208,39 @@ by `vec.cosine_rows`:
 The natives keep 8 partial sums, which the compilers put in vector registers:
 NEON's on the M5, and SSE2's on x86-64, whose baseline has no wider ones.
 
+### Regular expressions
+
+`regex.find_all` over 520 KB of log-like lines, in nanoseconds per byte on the
+M5, against CPython's `re` (a backtracking matcher in C):
+
+| Pattern | MLWSVM | Python |
+|---|---|---|
+| `zebra` (not there) | 0.05 | 0.14 |
+| `lazy` | 0.19 | 0.39 |
+| `lazy`, ignoring case | 0.67 | 3.7 |
+| `[0-9]{4}-[0-9]{2}-[0-9]{2}` | 1.1 | 7.3 |
+| `\w+@\w+\.\w+` | 2.1 | 17 |
+| `(\w+)@(\w+)\.(\w+)` | 3.2 | 25 |
+| `\bfox\b` | 0.43 | 8.7 |
+| `fox\|dog\|cat\|user` | 1.5 | 3.7 |
+| `\w+` (a match in every 6 bytes) | 6.6 | 16 |
+| `^The.*$`, by lines | 0.84 | 0.58 |
+
+The Pike VM alone takes 10 to 40. What makes the difference
+(`src/core/regex.c`):
+
+* **Bytes no match can start with are skipped**: a fixed beginning is found by
+  `memchr` for its rarest byte, and otherwise a table says of each byte
+  whether it can start one.
+* **A DFA, built as it is needed**, looks up what each character leads to. It
+  finds a match's end and, by watching which thread is first, most often its
+  start, so most searches without groups need nothing else.
+* **A backtracker with a bit for each place it has been** finds the groups in
+  the span the DFA found, and does short texts alone:
+  `^(\d+)-(\d+)-(\d+)$` on a date takes 104 ns with a list of the groups' text
+  (Python 166).
+* **The Pike VM** is left with long spans and patterns of very many states.
+
 ### Between nodes
 
 `bench/nodes/run.sh` runs two VMs on one machine, connected over TCP on the

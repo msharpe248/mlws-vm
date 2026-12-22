@@ -395,7 +395,7 @@ static void n_replace_n(Process *p, Word *a, Word *r) {
 static void re_finalize(void *ptr) { regex_free(ptr); }
 static const MlwsForeignType REGEX_T = {"regex", re_finalize};
 
-static const Regex *re_arg(Process *p, Word a) {
+static Regex *re_arg(Process *p, Word a) {
     ObjForeign *o = a.r;
     if (!o || o->h.kind != OBJ_FOREIGN || o->type != &REGEX_T)
         vm_trap(p, "E_TYPE", "expected a compiled regex (regex.compile)");
@@ -422,7 +422,7 @@ static void n_re_compile(Process *p, Word *a, Word *r) {
  * cannot be preempted, so a quota must see what it spends. */
 #define RE_STEPS_PER_INSN 8
 
-static bool re_search(Process *p, const Regex *re, const char *s, size_t n, size_t start, int64_t *caps) {
+static bool re_search(Process *p, Regex *re, const char *s, size_t n, size_t start, const int64_t **caps) {
     uint64_t left = p->quota[QUOTA_INSNS] > p->insns ? p->quota[QUOTA_INSNS] - p->insns : 0;
     uint64_t steps = left > UINT64_MAX / RE_STEPS_PER_INSN ? UINT64_MAX : left * RE_STEPS_PER_INSN, given = steps;
     int got = regex_search(re, s, n, start, caps, &steps);
@@ -440,29 +440,22 @@ static size_t re_after(const char *s, size_t n, const int64_t *caps) {
     return e;
 }
 
-/* Room for a match's offsets, on the heap: what follows may trap (the quota,
- * or the heap's), and then nothing here could free it. */
-static int64_t *re_caps(Process *p, const Regex *re) {
-    return (int64_t *)bytes_new(p, (int64_t)sizeof(int64_t) * 2 * (regex_groups(re) + 1))->data;
-}
-
 static void n_re_test(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
-    int64_t *caps = re_caps(p, re);
-    r[0].i = re_search(p, re, s, n, 0, caps);
+    r[0].i = re_search(p, re, s, n, 0, NULL);
 }
 
 /* find: each group's start and end, as a list of integers. */
 static void n_re_find(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
     if (a[2].i < 0 || a[2].i > (int64_t)n) vm_trap(p, "E_BOUNDS", "regex.find: offset %lld out of range", (long long)a[2].i);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     r[0].r = NULL;
-    if (re_search(p, re, s, n, (size_t)a[2].i, caps)) {
+    if (re_search(p, re, s, n, (size_t)a[2].i, &caps)) {
         int ns = 2 * (regex_groups(re) + 1);
         ObjList *l = list_new(p, ns);
         for (int k = 0; k < ns; k++) list_push(p, l, (Word){.i = caps[k]}, T_I64);
@@ -473,12 +466,12 @@ static void n_re_find(Process *p, Word *a, Word *r) {
 /* groups: the text of the match and of each group, null for one that took no part. */
 static void n_re_groups(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
     if (a[2].i < 0 || a[2].i > (int64_t)n) vm_trap(p, "E_BOUNDS", "regex.groups: offset %lld out of range", (long long)a[2].i);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     r[0].r = NULL;
-    if (re_search(p, re, s, n, (size_t)a[2].i, caps)) {
+    if (re_search(p, re, s, n, (size_t)a[2].i, &caps)) {
         int ng = regex_groups(re) + 1;
         ObjList *l = list_new(p, ng);
         for (int k = 0; k < ng; k++) {
@@ -491,12 +484,12 @@ static void n_re_groups(Process *p, Word *a, Word *r) {
 
 static void n_re_find_all(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     ObjList *l = list_new(p, 0);
     r[0].r = &l->h;
-    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, caps); at = re_after(s, n, caps)) {
+    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, &caps); at = re_after(s, n, caps)) {
         Word w = {.r = str_new(p, s + caps[0], (size_t)(caps[1] - caps[0]))};
         list_push(p, l, w, T_R);
     }
@@ -504,13 +497,13 @@ static void n_re_find_all(Process *p, Word *a, Word *r) {
 
 static void n_re_split(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     ObjList *l = list_new(p, 0);
     r[0].r = &l->h;
     size_t last = 0;
-    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, caps); at = re_after(s, n, caps)) {
+    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, &caps); at = re_after(s, n, caps)) {
         if (caps[0] == caps[1] && (caps[0] == 0 || caps[0] == (int64_t)n)) continue; /* nothing either side */
         Word w = {.r = str_new(p, s + last, (size_t)caps[0] - last)};
         list_push(p, l, w, T_R);
@@ -556,13 +549,13 @@ static void re_expand(Process *p, const Regex *re, ObjBytes *b, const char *s, c
 
 static void n_re_replace(Process *p, Word *a, Word *r) {
     uint32_t n, rn;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n), *rep = str_arg(p, a[2], &rn);
     int64_t limit = a[3].i, count = 0;
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     ObjBytes *b = bytes_new(p, 0);
     size_t last = 0;
-    for (size_t at = 0; at <= n && (limit < 0 || count < limit) && re_search(p, re, s, n, at, caps); at = re_after(s, n, caps), count++) {
+    for (size_t at = 0; at <= n && (limit < 0 || count < limit) && re_search(p, re, s, n, at, &caps); at = re_after(s, n, caps), count++) {
         bytes_append(p, b, s + last, (size_t)caps[0] - last);
         re_expand(p, re, b, s, caps, rep, rn);
         last = (size_t)caps[1];

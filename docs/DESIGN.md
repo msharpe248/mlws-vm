@@ -1449,13 +1449,34 @@ combining marks and recomposes, per UAX #15; grapheme and word boundaries
 are state machines over the break classes, per UAX #29.
 
 Regular expressions (`core/regex.c`) use the same tables. A pattern is parsed to a
-tree and compiled to a small program, which `regex_search` runs as a Pike VM: a list
-of threads in priority order, each with its captures, one per program state, moved
-forward together one character at a time. A state enters a list once per position,
-which is what makes the work linear whatever the pattern. A loop whose body can match
-nothing compiles as `(x+)?`, so that a pass matching nothing leaves it as in a
-backtracking matcher. A search takes a budget of steps, which the natives draw from
-the instruction quota, since a native cannot be preempted.
+tree and compiled to a small program for a Pike VM: a list of threads in priority
+order, each with its captures, one per program state, moved forward together one
+character at a time. A state enters a list once per position, which is what makes the
+work linear whatever the pattern. A loop whose body can match nothing compiles as
+`(x+)?`, so that a pass matching nothing leaves it as in a backtracking matcher.
+
+Three engines run that program and find the same match, `regex_search` choosing:
+
+* the bytes no match can start with are skipped before any of them (`skip`);
+* **the DFA** (`dfa_search`): what the threads do at a character depends only on
+  where they are, in order, so each list of places is a state, made when first
+  reached, with a row of what each character leads to. ASCII characters that nothing
+  in the program tells apart share a column; others are remembered in a small table
+  by state and character. Assertions look at both sides of a place, so a state is
+  taken before following them, and keeps what they need of the character before.
+  A transition says whether a match ended, and whether the first thread is new, so the
+  search knows where the match began unless a thread that was not first won. States
+  over 256 KiB are thrown away and made again; if that comes too often the Pike VM
+  goes on instead;
+* **the backtracker** (`bits_search`) tries one way after another, with a bit for each
+  instruction at each byte that it has been there, so it is as linear. It finds the
+  groups within the span the DFA found, and short texts are its alone;
+* **the Pike VM** (`pike_search`) does spans too long for the backtracker's bits.
+
+The states and buffers stay with the regex for its next search, up to 64 KiB of
+buffers. A search takes a budget of steps, which the natives draw from the instruction
+quota, since a native cannot be preempted: a byte of the DFA is one step, a byte
+skipped an eighth.
 
 ### 11.10 Shared strings
 

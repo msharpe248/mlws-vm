@@ -13,7 +13,7 @@
 .func searches(i64 boss)
     quota INSNS, 20000
     ncall "regex.compile" ("(a|b)*c", "") -> (R0)
-    ncall "text.repeat" ("ab", 50) -> (R1)
+    ncall "text.repeat" ("ab", 500) -> (R1)
     mov I1, 0
 1:  send boss, I1
     ncall "regex.test" (R0, R1) -> (I2)
