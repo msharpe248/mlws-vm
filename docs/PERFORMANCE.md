@@ -259,6 +259,30 @@ most 15 digits or so is one exact multiplication or division. JSON strings are
 scanned and copied eight bytes at a time, and an object's keys, the same ones
 from record to record, are made (and hashed) once.
 
+### Sorting, hashes and base64
+
+`list.sort` with no comparator looks at the elements first. Numbers of one type
+are sorted as 64-bit words whose unsigned order is theirs, a byte at a time
+(a radix sort, which skips the bytes that all of them share). Strings are sorted
+by merging, on their first eight bytes as a number, and the rest only if those are
+equal. A list that is in order already takes one look, with a comparator too, as
+does one in falling order. SHA-256 uses the processor's instructions for it
+(arm64's, and x86-64's SHA extensions if it has them), CRC-32 those of arm64,
+and tables for eight bytes at a time elsewhere. On the M5, in ns for each
+element of 100,000, or for each byte:
+
+| | ns | by general code |
+|---|---|---|
+| `list.sort` of integers below 2^32 | 4 | 77 |
+| of integers of any size | 6 | 77 |
+| of floats | 7 | 107 |
+| of strings of up to 10 digits | 60 | 169 |
+| of integers, with a comparator | 303 | 466 |
+| of integers in order, with a comparator | 22 | 277 |
+| `hash.crc32` | 0.09 | 1.65 |
+| `hash.sha256` | 0.30 | 2.33 |
+| `base64.encode`, `base64.decode` | 0.29, 0.33 | 2.34, 1.86 |
+
 ### Between nodes
 
 `bench/nodes/run.sh` runs two VMs on one machine, connected over TCP on the
@@ -773,11 +797,16 @@ design is in [ABI.md](ABI.md) §1.1 and at the top of `src/vm/sched.c`. In short
   matter in message-heavy code, where a slice may be only a few instructions
   long: with three clock reads per slice and plain mutexes, `pingpong` took
   twice as long. A slice that is used up, when nothing else wants its
-  worker (no other process in its queue, no timer, no process waiting for
-  I/O, no stop of the world, nothing due in the process itself), goes
+  worker (no other process in its queue, no timer that is due, no descriptor
+  to look at, no stop of the world, nothing due in the process itself), goes
   straight on into the next, up to 64 in a row, after a handful of relaxed
-  atomic loads. Each worker counts its slices itself, so they share no
-  counter.
+  atomic loads, and a clock read if there is any timer. Each worker counts its
+  slices itself, so they share no counter. `--stats` shows how many went
+  straight on.
+* **One timer for each process.** A wait that a message ends leaves its timer
+  where it is, for the next wait to use ([DESIGN.md §13.4](DESIGN.md#134-timers)).
+  With an entry for each wait, a million round trips with ten-minute timeouts
+  held 32 MB of them (a peak of 36 MB, and 4 MB now), and took 6% longer.
 
 `parallel` on the Mac with different thread counts (best of six):
 

@@ -7,5 +7,5 @@
 ; option: --slice 7
 ; no-opt: the quota counts the instructions as written
 ; expect-stdout: E_QUOTA after searches: 154
-; expect-stdout: E_QUOTA after sorts: 666
+; expect-stdout: E_QUOTA after sorts: 999
 .include "_native_quota/body.inc"

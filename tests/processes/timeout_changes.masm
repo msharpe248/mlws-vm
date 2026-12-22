@@ -1,0 +1,87 @@
+; A process has one timer, whatever timeouts it has waited with before: a wait
+; that a message ended leaves its timer where it was, and the next wait uses it
+; again (src/vm/sched.c, timers). So here waits with long and short timeouts
+; follow each other, some ended by a message and some not, in many processes at
+; once, and each that times out must do so no earlier than it should, and not at
+; the time of the longer or shorter one before it. A process that ends, or is
+; killed, while its timer is pending takes it along.
+.include "std/test.inc"
+
+.func echo
+1:  recv I0
+    bz I0, 2f
+    send I0, 1
+    jmp 1b
+2:  ret
+.endf
+
+; Waits ms for a message that does not come: how long it took must be ms or
+; more, and far from the 60 s of the waits before.
+.func times_out(i64 ms)
+    ncall "time.monotonic" () -> (I1)
+    recvt I2, ms, 1f
+    FAIL "a message nobody sent"
+1:  ncall "time.monotonic" () -> (I3)
+    sub I3, I1
+    mul I4, ms, 1000000
+    ASSERT_GE I3, I4
+    ASSERT_LT I3, 20000000000
+    ret
+.endf
+
+.func answered(i64 echo, i64 ms)
+    send echo, PID
+    recvt I2, ms, 1f
+    ret
+1:  FAIL "timed out waiting for an answer"
+    ret
+.endf
+
+; A short wait, which the answer most likely ends; if not, it comes later.
+.func soon_answered(i64 echo, i64 ms)
+    send echo, PID
+    recvt I2, ms, 1f
+    ret
+1:  recv I2
+    ret
+.endf
+
+.func waits(i64 boss, i64 k)
+    spawn echo -> (I5)
+    mov I2, 0
+1:  call answered (I5, 60000)
+    add I6, I2, 3
+    call times_out (I6)                ; sooner than the timer it has
+    call answered (I5, 20000)
+    call times_out (12)                ; the same again
+    call answered (I5, 30000)
+    call answered (I5, 60000)          ; later than the timer it has
+    sleep 2
+    call times_out (5)
+    call soon_answered (I5, 10)
+    call times_out (30)                ; its timer comes first, and is moved
+    inc I2
+    blt I2, 4, 1b
+    send I5, 0
+    send boss, 1
+    ret
+.endf
+
+.func sleeper
+    sleep 60000
+    ret
+.endf
+
+.func main
+    mov I0, 0
+1:  spawn waits (PID, I0)
+    spawn sleeper -> (I1)
+    spawn sleeper -> (I2)
+    kill I1                            ; (I2 is stopped at the end of the run)
+    inc I0
+    blt I0, 40, 1b
+2:  recv I1
+    dec I0
+    bnz I0, 2b
+    ret 0
+.endf

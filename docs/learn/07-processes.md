@@ -404,11 +404,12 @@ Going back to the scheduler costs a clock read and a lock or two at every
 slice's end, and 2,000 instructions take only about a microsecond. So
 `h_slice` first asks `sched_fast_continue` in
 [src/vm/sched.c](../../src/vm/sched.c) whether anything else wants the
-worker: another process in its queue, a pending timer, a process waiting
-for I/O, a stop of the world, or a kill, collection or finalizer due in this
+worker: another process in its queue, a timer that is due, a process waiting
+for I/O that nobody looks at, a stop of the world, or a kill, collection or finalizer due in this
 process. If nothing does, it starts the next slice itself, without
 returning, for up to 64 slices in a row. The checks are a handful of
-relaxed atomic loads, and each counts as a slice in `--stats`.
+relaxed atomic loads (and a clock read if any timer is pending), and each
+counts as a slice in `--stats`.
 
 The instruction count does one more job. `proc_run_slice` in
 [src/vm/process.c](../../src/vm/process.c) shortens the slice to what the
@@ -523,17 +524,26 @@ the gap under the process's lock, which every sender takes too:
         break;
 ```
 
-**Timers.** `sleep`, `recvt` deadlines and I/O timeouts put `{at, pid}`
-into one binary min-heap (`timer_add`, `timers_service`). An entry is not
-removed when its process wakes early; instead, when it reaches the top, it
-is used only if the process is still waiting for that same deadline
-(`p->wake_at == t.at`). Stale entries are simply dropped, which saves
-finding and removing an entry in the middle of the heap.
+**Timers.** `sleep`, `recvt` deadlines and I/O timeouts share one binary
+min-heap (`timer_add`, `timers_service`), with one entry at most for each
+process. Think of a server that waits for each request with a timeout of ten
+minutes: nearly every wait ends early, and the next one's deadline is a little
+later. Taking the entry out and putting another in, each time, would be two
+trips through a lock that all threads share. So the entry stays. It is now too
+early, which does no harm: when it reaches the top, `timers_service` sees that
+the process waits until later (`p->wake_at`) and moves it there. Only a wait
+that ends *sooner* than the entry says must move it at once:
+
+```c
+static void timer_add(Sched *s, Process *p) {
+    if (p->timer_at && p->timer_at <= p->wake_at) return;
+    plat_mutex_lock(s->lock);
+    ...
+```
 
 **Deadlines.** A wall-clock deadline (quota 6) lasts as long as its process,
-and every process it spawns has one too, so stale entries would pile up:
-a server with a deadline of an hour that spawns a process per request
-would hold an entry for each request of the hour. So deadlines have a
+and every process it spawns has one too. It is not a time to wake at, and a
+process may have both, so deadlines have a
 min-heap of their own, `{at, p}`, and each process knows its place in it
 (`dl_slot`), which `finish` takes out (`deadline_drop`). When one passes,
 `deadlines_service` kills the process with `E_QUOTA` as `kill` would.

@@ -221,7 +221,9 @@ depth, stack peak, raw-memory allocations and anything leaked, heap peak and fin
 size, objects allocated and collected, GC count and time, the memory the
 small objects' chunks take and how much of it the last collection found in
 use (DESIGN.md §11), processes spawned,
-the most alive at once, time slices, and instructions across all processes.
+the most alive at once, time slices, how many of those went straight on into the
+next without a visit to the scheduler, the most timers at once, and instructions
+across all processes.
 
 ## Profiler: `--profile`
 

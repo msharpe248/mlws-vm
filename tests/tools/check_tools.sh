@@ -1680,4 +1680,15 @@ MINGW* | MSYS* | CYGWIN*) ;;
     ;;
 esac
 
-echo "check-tools: profile, .loc, asm -W, bundle, dap, node, names, cache, lib, --also, opt, fuzz, trace, jit, monitor, top, signals OK"
+at "scheduler"
+# One timer for each process that waits, however often it has waited before; and
+# slices that go straight on while the only timer is far off (--jit off: the
+# number of slices is the same everywhere).
+SCHED=$($BIN run --stats --jit off --threads 1 tests/tools/_timers.masm 2>&1 | grep '^scheduler:') || fail "scheduler: no such line in --stats"
+SLICES=$($BIN run --stats --jit off --threads 1 tests/tools/_timers.masm 2>&1 | sed -n 's/.*at once, \([0-9]*\) time slices/\1/p')
+STRAIGHT=$(echo "$SCHED" | sed -n 's/^scheduler: *\([0-9]*\) slices.*/\1/p')
+TIMERS=$(echo "$SCHED" | sed -n 's/.* \([0-9]*\) timers at most at once/\1/p')
+[ "$TIMERS" -le 3 ] || fail "scheduler: $TIMERS timers for 3 processes"
+[ "$STRAIGHT" -ge 5000 ] || fail "scheduler: only $STRAIGHT of $SLICES slices went straight on beside a sleeper"
+
+echo "check-tools: profile, .loc, asm -W, bundle, dap, node, names, cache, lib, --also, opt, fuzz, trace, jit, monitor, top, signals, scheduler OK"

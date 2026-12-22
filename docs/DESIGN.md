@@ -125,7 +125,7 @@ what lets the interpreter and the collector run without locks.
 
 | Directory | What |
 |---|---|
-| `src/core/` | Types, the opcode table, the instruction codec, the per-instruction checker, register effects, regular expressions, shared arithmetic, the disassembler, Unicode, versions, SHA-256 |
+| `src/core/` | Types, the opcode table, the instruction codec, the per-instruction checker, register effects, regular expressions, shared arithmetic, the disassembler, Unicode, versions, SHA-256, CRC-32 |
 | `src/asm/` | Lexer, constant expressions, preprocessor, assembler |
 | `src/loader/` | The `.mlwso`, `.mlwsl` and bundle readers and writers |
 | `src/vm/` | Loader and linker, verifier, module cache, processes, coroutines, scheduler, interpreter, the JIT, extensions, options, the run helper |
@@ -835,7 +835,7 @@ and the budget.
 slice (2,000). When it reaches 0, `h_slice` writes the frame's `pc` and the
 process's instruction count back, and returns `SLICE_YIELD`, unless the
 process may simply go on: nothing else is queued on its worker, no timer is
-pending, no process waits on the poller, nothing stops the world, the
+due, no process waits for a descriptor that nobody looks at, nothing stops the world, the
 process has no kill, collection or finalizer pending and is under its
 instruction quota, and the worker is not worker 0 with the monitor to serve (`sched_fast_continue` in
 sched.c). Then it starts the next slice itself, for up to 64 slices in a
@@ -1626,7 +1626,7 @@ Sched
   stripes[64]                          table locks, by pid % 64
   workers[] ──► Worker { qlock, q (ring of ready pids), frag, current, thread }
   lock, work_cv, stw_cv, resume_cv     idle workers, stop-the-world
-  timers (min-heap of {at, pid}), next_timer
+  timers (min-heap of {at, pid, p}), next_timer
   nidle, nwaiting, waking              who is idle, and the wake-one protocol
   io_queue, io_threads, io_inflight    the I/O pool (§15)
   poller, in_poller, wpolling,         the poller (§15)
@@ -1733,13 +1733,20 @@ it, and a wake-up needs that lock, so none is lost.
 
 ### 13.4 Timers
 
-`sleep`, `recvt`, `proc.call` deadlines and I/O timeouts add `{at, pid}` to
-one min-heap, under the scheduler lock. `next_timer` holds the earliest
-time, so a worker checks it with one atomic load per slice. An entry is
-live only if its process is still waiting for that same deadline
-(`wake_at == at`); anything else (a process woken early by a message,
-killed, or waiting for a different deadline) is dropped when it reaches the
-top. The timed-out instruction is run again and sees that its time has
+`sleep`, `recvt`, `proc.call` deadlines and I/O timeouts use one min-heap,
+under the scheduler lock, with one entry at most for each process
+(`timer_at` is its time, `timer_slot` its place). `next_timer` holds the
+earliest time, so a worker checks it with one atomic load per slice.
+
+Most waits end before their timeout does, and the next one's timeout is later.
+So an entry may be early, but never late: a process woken by a message leaves
+its entry in place, and when it waits again until a later time, `timer_add`
+has nothing to do and takes no lock. When the entry comes to the top,
+`timers_service` moves it to the time the process now waits for (`wake_at`), or
+takes it out if it waits for none. Only a wait until an earlier time moves an
+entry at once. `finish` takes out the entry of a process that ends. So a
+million requests, each with a timeout of ten minutes, cost one entry, not a
+million. The timed-out instruction is run again and sees that its time has
 passed.
 
 ### 13.5 Ending, links and monitors

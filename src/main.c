@@ -374,6 +374,7 @@ static int cmd_run(int argc, char **argv) {
                 "gc:               %llu collections (%llu of the whole heap), %.3f ms\n"
                 "heap chunks:      %llu bytes, %.0f%% of their lines in use at the last collection\n"
                 "processes:        %llu spawned, %llu at most at once, %llu time slices\n"
+                "scheduler:        %llu slices went straight on into the next, %llu timers at most at once\n"
                 "all instructions: %llu (every process)\n",
                 (unsigned long long)r.insns, (double)r.wall_ns / 1e6,
                 r.wall_ns ? (double)r.insns / ((double)r.wall_ns / 1e9) / 1e6 : 0.0, r.max_depth,
@@ -383,7 +384,8 @@ static int cmd_run(int argc, char **argv) {
                 (unsigned long long)r.objects_allocated, (unsigned long long)r.objects_freed,
                 (unsigned long long)r.gc_count, (unsigned long long)r.gc_majors, (double)r.gc_ns / 1e6, 
                 (unsigned long long)r.chunk_bytes, r.chunk_lines ? 100.0 * (double)r.chunk_lines_used / (double)r.chunk_lines : 0.0, (unsigned long long)r.spawned,
-                (unsigned long long)r.max_live, (unsigned long long)r.slices, (unsigned long long)r.total_insns);
+                (unsigned long long)r.max_live, (unsigned long long)r.slices, (unsigned long long)r.straight,
+                (unsigned long long)r.timers_most, (unsigned long long)r.total_insns);
     }
     if (profile && r.status != RUN_LOAD_ERROR) tools_profile_report(vm, stderr, flame);
     run_result_free(&r);

@@ -7,7 +7,9 @@
 #include <stdlib.h>
 
 #include "../../src/core/common.h"
+#include "../../src/core/crc32.h"
 #include "../../src/core/regex.h"
+#include "../../src/core/sha256.h"
 #include "../../src/heap/heap.h"
 #include "../../src/heap/numeric.h"
 #include "../../src/platform/platform.h"
@@ -700,7 +702,61 @@ static void test_chunk_sizes(void) {
     vm_free(vm);
 }
 
+/* ---- hashes ----
+ *
+ * The processor's instructions for SHA-256, or the plain C where it has none,
+ * and CRC-32 however this build makes it: known answers, and random data of
+ * every length around their blocks, at every alignment, given whole and in
+ * pieces, against the plain C and a CRC a bit at a time. */
+static void digest(const void *data, size_t n, size_t piece, bool plain, uint8_t out[32]) {
+    sha256_plain = plain;
+    Sha256 s;
+    sha256_init(&s);
+    CHECK(!plain || !s.hw, "the plain C was not used");
+    for (size_t i = 0; i < n; i += piece) sha256_update(&s, (const uint8_t *)data + i, n - i < piece ? n - i : piece);
+    sha256_final(&s, out);
+    sha256_plain = false;
+}
+
+static void test_hashes(void) {
+    static const struct { const char *text, *hex; } KNOWN[] = { /* FIPS 180-4's examples, and none */
+        {"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        {"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+        {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
+    };
+    uint8_t a[32], b[32];
+    for (size_t i = 0; i < sizeof KNOWN / sizeof *KNOWN; i++)
+        for (int plain = 0; plain < 2; plain++) {
+            char hex[65];
+            digest(KNOWN[i].text, strlen(KNOWN[i].text), 1000, plain, a);
+            for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", a[k]);
+            CHECK(!strcmp(hex, KNOWN[i].hex), "SHA-256 of \"%s\" (%s) is %s", KNOWN[i].text, plain ? "plain" : "hardware", hex);
+        }
+    static uint8_t data[1100];
+    rnd_state = 1;
+    for (size_t i = 0; i < sizeof data; i++) data[i] = (uint8_t)rnd(256);
+    CHECK(crc32("123456789", 9) == 0xCBF43926u && crc32("", 0) == 0, "CRC-32's known answers");
+    for (size_t n = 0; n < 1000; n++) {
+        const uint8_t *d = data + n % 17;
+        digest(d, n, 2000, false, a);
+        digest(d, n, 1 + rnd(150), n % 2, b);
+        CHECK(!memcmp(a, b, 32), "SHA-256 of %zu bytes differs in pieces", n);
+        digest(d, n, 2000, true, b);
+        CHECK(!memcmp(a, b, 32), "SHA-256 of %zu bytes differs from the plain C's", n);
+        uint32_t c = 0xFFFFFFFFu;
+        for (size_t i = 0; i < n; i++) {
+            c ^= d[i];
+            for (int k = 0; k < 8; k++) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0);
+        }
+        CHECK(crc32(d, n) == (c ^ 0xFFFFFFFFu), "the CRC-32 of %zu bytes", n);
+    }
+    printf("check-unit: SHA-256 with %s\n", sha256_has_hw() ? "the processor's instructions" : "plain C alone");
+}
+
 int main(void) {
+    crc32_init();
+    test_hashes();
     test_chunk_sizes();
     test_blocks_freed();
     test_huge_message();

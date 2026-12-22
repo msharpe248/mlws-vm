@@ -1,0 +1,262 @@
+; list.sort with no comparator sorts a list of one type without calling
+; anything for a comparison: numbers by their bits (src/native/util.c,
+; radix_sort), strings and byte buffers by their first eight bytes and then
+; the rest. Lists of every length up to 80, and some longer, of each type, are
+; sorted that way and with a closure that compares two elements, and must
+; come out the same: numbers of both signs and of few and many bytes,
+; infinities, 0.0 and -0.0 (which are equal, so keep their order), NaNs (last),
+; u64 beyond the i64s, strings with common beginnings, zero bytes and of no
+; length, and lists already in order, or in reverse.
+.include "std/test.inc"
+
+seed: .i64 7
+
+.func cmp_i(i64 a, i64 b) -> i64
+    sgt I2, a, b
+    slt I3, a, b
+    sub I2, I2, I3
+    ret I2
+.endf
+.func cmp_u(u64 a, u64 b) -> i64
+    sgt.u64 I2, a, b
+    slt.u64 I3, a, b
+    sub I2, I2, I3
+    ret I2
+.endf
+.func cmp_f(f64 a, f64 b) -> i64
+    sne.f64 I0, a, a                   ; NaN after all else, and all alike
+    sne.f64 I1, b, b
+    or I2, I0, I1
+    bnz I2, 1f
+    sgt.f64 I0, a, b
+    slt.f64 I1, a, b
+1:  sub I0, I0, I1
+    ret I0
+.endf
+.func cmp_s(ref a, ref b) -> i64
+    strcmp I0, a, b
+    ret I0
+.endf
+
+.func rnd(i64 n) -> i64                ; 0 <= the result < n
+    mov I1, @seed
+    mul I1, 6364136223846793005
+    add I1, 1442695040888963407
+    mov @seed, I1
+    shr.u64 I1, I1, 33
+    rem I1, I1, n
+    ret I1
+.endf
+
+; One more element for l, of the kind: 0 a small i64, 1 any i64, 2 any u64,
+; 3 f64, 4 f64 with its odd values, 5 strings, some equal, 6 long strings alike
+; at first, 7 i32, 8 strings and byte buffers with zero bytes.
+.func add_one(ref l, i64 kind)
+    call rnd (1000) -> (I1)
+    sub I1, 500
+    call rnd (0x7fffffff) -> (I2)
+    call rnd (64) -> (I3)
+    jtab kind, k0, k1, k2, k3, k4, k5, k6, k7, k8
+    FAIL "no such kind"
+k0: lpush l, I1
+    ret
+k1: shl I2, 33
+    xor I2, I1
+    sar I2, I3
+    lpush l, I2
+    ret
+k2: shl I2, 33
+    xor I2, I1
+    shr.u64 I2, I2, I3
+    lpush.u64 l, I2
+    ret
+k3: cvt F0, I2
+    cvt F1, I1
+    mul F0, F1
+    lpush l, F0
+    ret
+k4: rem I3, I3, 8
+    jtab I3, f0, f1, f2, f3, f4
+    cvt F0, I1
+    lpush l, F0
+    ret
+f0: lpush l, 0.0
+    ret
+f1: mov F0, 0.0
+    neg F0
+    lpush l, F0                        ; -0.0
+    ret
+f2: mov F0, 0.0
+    div F0, F0
+    lpush l, F0                        ; NaN
+    ret
+f3: mov F0, 1.0
+    div F0, 0.0
+    lpush l, F0                        ; infinity
+    ret
+f4: mov F0, -1.0
+    div F0, 0.0
+    lpush l, F0
+    ret
+k5: rem I3, I3, 12
+    ncall "text.repeat" ("a", I3) -> (R1)
+    rem I2, I2, 3
+    bz I2, 1f
+    tostr R2, I1
+    strcat R1, R1, R2
+1:  lpush l, R1
+    ret
+k6: tostr R2, I1
+    strcat R1, "the same beginning ", R2
+    lpush l, R1
+    ret
+k7: lpush.i32 l, I1
+    ret
+k8: rem I3, I3, 11
+    bufnew R1, I3                      ; zero bytes, and perhaps another after them
+    rem I2, I2, 4
+    bz I2, 1f
+    bufpush R1, I2
+1:  lpush l, R1
+    ret
+.endf
+
+; Whether a and b hold the same elements: numbers by their bits, and the very
+; same strings, so that equal ones have kept their order.
+.func same(ref a, ref b)
+    len I0, a
+    len I1, b
+    ASSERT_EQ I0, I1
+    mov I2, 0
+1:  bge I2, I0, 9f
+    tagof I3, a[I2]
+    tagof I4, b[I2]
+    ASSERT_EQ I3, I4
+    beq I3, 13, 2f                     ; a reference
+    beq I3, 12, 3f                     ; f64
+    beq I3, 10, 4f                     ; u64
+    beq I3, 5, 5f                      ; i32
+    ASSERT_EQ a[I2], b[I2], i64
+    jmp 8f
+2:  ASSERT_EQ a[I2], b[I2], r
+    jmp 8f
+3:  mov F0, a[I2]
+    mov F1, b[I2]
+    bitcast I5, F0
+    bitcast I6, F1
+    ASSERT_EQ I5, I6
+    jmp 8f
+4:  ASSERT_EQ a[I2], b[I2], u64
+    jmp 8f
+5:  ASSERT_EQ a[I2], b[I2], i32
+8:  inc I2
+    jmp 1b
+9:  ret
+.endf
+
+; A list of n of the kind, sorted both ways.
+.func check(i64 kind, i64 n)
+    lnew R1
+    lnew R2
+    mov I2, 0
+1:  bge I2, n, 2f
+    call add_one (R1, kind)
+    inc I2
+    jmp 1b
+2:  call copy (R1, R2)
+    closure cmp_i () -> (R3)
+    bne kind, 2, 3f
+    closure cmp_u () -> (R3)
+3:  blt kind, 3, 5f
+    beq kind, 7, 5f
+    closure cmp_f () -> (R3)
+    blt kind, 5, 5f
+    closure cmp_s () -> (R3)
+5:  ncall "list.sort" (R1, null)
+    ncall "list.sort" (R2, R3)
+    call same (R1, R2)
+    ncall "list.sort" (R1, null)       ; in order already
+    call same (R1, R2)
+    ; in reverse, and sorted again both ways
+    lnew R4
+    len I2, R1
+6:  dec I2
+    blt I2, 0, 7f
+    call copy_one (R1, I2, R4)
+    jmp 6b
+7:  lnew R5
+    call copy (R4, R5)
+    ncall "list.sort" (R4, null)
+    ncall "list.sort" (R5, R3)
+    call same (R4, R5)
+    ret
+.endf
+.func copy_one(ref from, i64 i, ref to)
+    tagof I1, from[i]
+    beq I1, 13, 2f
+    beq I1, 12, 3f
+    beq I1, 10, 4f
+    beq I1, 5, 5f
+    mov I2, from[i]
+    lpush to, I2
+    ret
+2:  mov R2, from[i]
+    lpush to, R2
+    ret
+3:  mov F0, from[i]
+    lpush to, F0
+    ret
+4:  mov.u64 I2, from[i]
+    lpush.u64 to, I2
+    ret
+5:  mov.i32 I2, from[i]
+    lpush.i32 to, I2
+    ret
+.endf
+.func copy(ref from, ref to)
+    len I0, from
+    mov I1, 0
+1:  bge I1, I0, 2f
+    call copy_one (from, I1, to)
+    inc I1
+    jmp 1b
+2:  ret
+.endf
+
+.func main
+    mov I0, 0                          ; the kind
+1:  mov I1, 0                          ; the length
+2:  call check (I0, I1)
+    inc I1
+    ble I1, 80, 2b
+    call check (I0, 700)
+    inc I0
+    blt I0, 9, 1b
+    ; numbers of several types are in one order, and other mixtures in none
+    lnew R0
+    lpush R0, 3, 2.5, -1
+    lpush.i32 R0, 2
+    ncall "list.sort" (R0, null)
+    ASSERT_EQ R0[0], -1, i64
+    ASSERT_EQ R0[1], 2, i32
+    ASSERT_EQ R0[2], 2.5, f64
+    ASSERT_EQ R0[3], 3, i64
+    lpush R0, "text"
+.try h
+    ncall "list.sort" (R0, null)
+.endtry
+    FAIL "a string among numbers was sorted"
+h:  catch R1
+    strcmp I0, R1->Error.code, "E_TYPE"
+    ASSERT_EQ I0, 0
+    lnew R0
+    lpush R0, "b", null, "a"
+.try h2
+    ncall "list.sort" (R0, null)
+.endtry
+    FAIL "a null among strings was sorted"
+h2: catch R1
+    strcmp I0, R1->Error.code, "E_TYPE"
+    ASSERT_EQ I0, 0
+    ret 0
+.endf

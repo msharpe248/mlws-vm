@@ -691,6 +691,8 @@ struct Process {
     bool busy_sleep;             /* [L] sleeping for it (SLICE_BUSY) */
     struct Process *pending_spawn; /* child being set up by spawn (freed if that traps) */
     uint64_t quota[QUOTA__COUNT]; /* the mailbox quota is [L] */
+    uint64_t timer_at;            /* [L] its entry's time in the scheduler's timers, or 0: none */
+    uint32_t timer_slot;          /* that entry's place (under the scheduler's lock) */
     uint32_t dl_slot;             /* its place in the scheduler's deadlines + 1, or 0 (under its dl_lock) */
     /* native calls (extapi.c) */
     const NativeDef *cur_native; /* the foreign native being called */
@@ -944,6 +946,8 @@ void sched_start(VM *vm, Process *p); /* publish a new process and make it ready
  * stops it (returns true; call again to resume). */
 bool sched_run(VM *vm, Process *main);
 uint64_t sched_slices(const VM *vm); /* total time slices across all workers */
+uint64_t sched_straight(const VM *vm); /* those that went straight on into the next (sched_fast_continue) */
+uint64_t sched_timers_most(const VM *vm); /* the most timers at once */
 bool sched_fast_continue(const Process *p); /* true: worker may stay on p for another slice */
 void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag);
 void sched_take_inbox(Process *p); /* move delivered messages into p's mailbox */

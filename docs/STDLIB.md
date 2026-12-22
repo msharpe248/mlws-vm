@@ -452,7 +452,7 @@ Malformed input is `E_PARSE`, with the offset of the problem.
     ncall "list.sort" (R0, null)        ; numbers or strings in natural order
 ```
 
-* `list.sort(list, cmp)` is a stable merge sort. `cmp(a, b)` returns negative,
+* `list.sort(list, cmp)` is stable. `cmp(a, b)` returns negative,
   0 or positive. Its parameter types must match the elements (`E_TYPE`
   otherwise). With `null`, numbers sort by value (NaN last) and strings and
   byte buffers bytewise. A mix of the two is `E_TYPE`.
