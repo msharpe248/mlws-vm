@@ -226,12 +226,9 @@ static Chunk *chunk_new(Process *p, size_t atleast) {
  * line after it: its start, and its end. */
 static unsigned char *find_hole(Chunk *c, uint32_t *l, size_t n, unsigned char **end) {
     uint32_t i = *l;
-    while (i < c->nlines) {
-        const uint8_t *z = memchr(c->lines + i, 0, c->nlines - i);
-        if (!z) break;
-        uint32_t start = (uint32_t)(z - c->lines);
-        const uint8_t *m = memchr(z, 1, c->nlines - start);
-        i = m ? (uint32_t)(m - c->lines) : c->nlines;
+    while ((i = gc_find_line(c->lines, c->nlines, i, false)) < c->nlines) {
+        uint32_t start = i;
+        i = gc_find_line(c->lines, c->nlines, i + 1, true);
         if ((size_t)(i - start) << LINE_SHIFT >= n) {
             *end = c->data + ((size_t)i << LINE_SHIFT);
             *l = i;

@@ -372,6 +372,7 @@ of the instructions in call-heavy code.
 | M131 | *Hacker's Delight* for the bit counts; the conditional selects of arm64 and x86-64, which compilers use for `min`, `max` and `?:`; WebAssembly's engines, whose loads and stores at base, index and offset are one bounds check of the last byte and an access |
 | M132 | BEAM's `erts_send_message`, which sizes a term (`size_object`) before it copies it into one heap fragment; Immix's overflow blocks, for an object of several lines that does not fit the current hole; QuickCheck's way of testing, random values and a property each must have |
 | M133 | Linux's `mod_timer` and Go's `netpoll` deadlines, which leave a timer that is only made later and look again when it fires; LSD radix sort (Knuth, volume 3), with IEEE 754 doubles as integers of the same order; the first bytes of a string as a sort key, as in database systems (AlphaSort, Nyberg et al., 1994); Timsort's look for runs already in order; Kounavis and Berry's slicing-by-8 for CRCs; the ARMv8 and Intel SHA extensions |
+| M134 | Finding a byte a word at a time, as C libraries' `memchr` and `strlen` do (*Hacker's Delight*, chapter 6); Immix's line marks, a byte each, which make it one exclusive-or and a count of trailing zeros |
 | Platforms | The BSDs' `sysctl` executable paths and `EAI_NODATA`; Debian multiarch and QEMU user-mode emulation for testing 32-bit and big-endian hosts; WebAssembly's little-endian memory; ctypes' and Rust's host-sized C types; MinGW's `__mingw_setjmp`, which does not unwind, for the JIT on Windows arm64 |
 
 ## References
