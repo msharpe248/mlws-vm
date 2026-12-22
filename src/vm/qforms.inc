@@ -941,7 +941,7 @@
             IR(0) = (int64_t)v;
             NEXT;
         }
-        QCASE(Q_FMA_FFFF) FR(0) = fma(FR(1), FR(2), QF[in->target]); NEXT;
+        QCASE(Q_FMA_FFFF) FR(0) = arith_fma(FR(1), FR(2), QF[in->target]); NEXT;
 #define SEL_K(k, dst) memcpy(&(dst), &in->ops[k].kw, 8)
 #define X(B, bank, w)                                                         \
         QCASE(Q_SEL_##B##_RR) bank[in->r[0]] = QI[in->r[1]] ? bank[in->r[2]] : bank[in->target]; NEXT; \
