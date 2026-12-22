@@ -49,6 +49,20 @@ uint64_t gc_heap_peak(const Process *p); /* the heap's largest size so far */
 struct LModule;
 /* Whether p could still run code of lm, a replaced version (vm_purge; the world stopped). */
 bool gc_holds_code(Process *p, const struct LModule *lm, uint32_t own_global);
+/* The first of n line marks (0 or 1) from i on that is set, or that is not; n if
+ * there is none. Eight at a time, without a call to memchr: where small objects
+ * come and go, most holes are a few lines long. */
+static inline uint32_t gc_find_line(const uint8_t *lines, uint32_t n, uint32_t i, bool set) {
+    const uint64_t flip = set ? 0 : 0x0101010101010101u;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, lines + i, 8);
+        word_le(&w);
+        if ((w ^= flip)) return i + (uint32_t)__builtin_ctzll(w) / 8;
+    }
+    while (i < n && lines[i] != set) i++;
+    return i;
+}
 /* The chunks' size, their lines, and the lines old objects were on at the
  * last collection (--stats: how fragmented they are). */
 void gc_chunk_usage(const Process *p, uint64_t *bytes, uint64_t *lines, uint64_t *used);

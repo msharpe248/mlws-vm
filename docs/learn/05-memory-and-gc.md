@@ -190,8 +190,8 @@ granules. The JIT emits the same sequence in machine code for `new`.
 When the hole runs out, `bump_refill` in
 [src/heap/gc.c](../../src/heap/gc.c) takes the slow path: it zeroes the next
 2 KiB of the hole, or finds the next hole in the chunk (`next_hole` finds
-the next unmarked line with `memchr`, and checks that the run of them is
-long enough), or moves to the next chunk
+the next unmarked line with `gc_find_line`, which looks at eight marks at a
+time, and checks that the run of them is long enough), or moves to the next chunk
 with free lines, or makes a new chunk.
 
 Chunks start at 1 KiB and double up to 64 KiB, so a process that holds a

@@ -703,6 +703,75 @@ static void test_chunk_sizes(void) {
     vm_free(vm);
 }
 
+/* The search for the lines a collection left free, against a plain loop: every
+ * length and start, for marks in runs of any length, with what would mislead
+ * it just past the end. */
+static void test_find_line(void) {
+    uint8_t lines[64];
+    rnd_state = 1;
+    for (int round = 0; round < 400; round++) {
+        uint32_t most = 1 + rnd(40);
+        for (uint32_t i = 0, set = rnd(2); i < sizeof lines; set = !set)
+            for (uint32_t k = 1 + rnd(most); k && i < sizeof lines; k--) lines[i++] = (uint8_t)set;
+        for (uint32_t n = 0; n <= 40; n++)
+            for (uint32_t i = 0; i <= n; i++)
+                for (int set = 0; set < 2; set++) {
+                    uint32_t want = i, past = lines[n];
+                    while (want < n && lines[want] != set) want++;
+                    lines[n] = (uint8_t)set;
+                    uint32_t got = gc_find_line(lines, n, i, set);
+                    lines[n] = (uint8_t)past;
+                    CHECK(got == want, "line %u of %u, for a mark of %d: %u, not %u", i, n, set, got, want);
+                }
+    }
+}
+
+/* Small objects in a heap whose holes are all short, as one stays from each line
+ * or few. After a collection, 32-byte arrays must fill every free line before
+ * the heap takes another chunk, be zeroed, and leave those that stayed alone. */
+static void test_short_holes(void) {
+    VM *vm = vm_new();
+    if (!vm->slabs) {
+        vm_free(vm);
+        return;
+    }
+    Process *p = proc_new(vm);
+    static int64_t kept[4000];
+    rnd_state = 1;
+    for (int k = 0; k < 4000; k++) {
+        ObjArray *a = NULL;
+        for (int i = (int)rnd(12); i >= 0; i--) { /* up to 3 lines, the last array of which stays */
+            a = array_new(p, T_I64, 1);
+            CHECK(a->h.slab == 2 && a->data[0].u == 0, "an array is not 32 bytes, zeroed");
+            a->data[0].i = k;
+        }
+        kept[k] = handle_new(p, &a->h);
+        if (p->gc_pending) gc_collect(p);
+    }
+    for (int round = 0; round < 3; round++) {
+        p->gc_major_req = true;
+        gc_collect(p);
+        uint64_t bytes, lines, used, now;
+        gc_chunk_usage(p, &bytes, &lines, &used);
+        CHECK(lines - used > 1000, "only %llu lines are free", (unsigned long long)(lines - used));
+        for (uint64_t i = (lines - used) * 4; i > 0; i--) {
+            ObjArray *a = array_new(p, T_I64, 1);
+            CHECK(a->data[0].u == 0, "an array in a hole is not zeroed");
+            a->data[0].i = -1;
+        }
+        now = p->chunk_bytes;
+        CHECK(now == bytes, "%llu bytes of chunks, not %llu, with lines free", (unsigned long long)now, (unsigned long long)bytes);
+        array_new(p, T_I64, 1);
+        CHECK(p->chunk_bytes > bytes, "every line was full, but one more array fit");
+    }
+    for (int k = 0; k < 4000; k++) {
+        const ObjArray *a = (const ObjArray *)handle_get(p, kept[k]);
+        CHECK(a->len == 1 && a->data[0].i == k, "array %d was written over", k);
+    }
+    proc_free(p);
+    vm_free(vm);
+}
+
 /* ---- hashes ----
  *
  * The processor's instructions for SHA-256, or the plain C where it has none,
@@ -812,6 +881,8 @@ int main(void) {
     crc32_init();
     test_hashes();
     test_chunk_sizes();
+    test_find_line();
+    test_short_holes();
     test_blocks_freed();
     test_huge_message();
     test_messages(2000);
