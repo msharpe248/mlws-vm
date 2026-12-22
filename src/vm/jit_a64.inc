@@ -399,3 +399,61 @@ static void jm_reload(JBuf *b) {
 }
 /* A stepped instruction that returned or threw may go on in machine code. */
 #define JM_STEP_POP_STOPS 0
+
+/* ---- M131's operations ---- */
+enum { JM_POPCNT, JM_ROUNDING, JM_ROUND, JM_FMA }; /* what x86-64 may lack */
+static bool jm_has(int what) { (void)what; return true; }
+static void jm_sext32(JBuf *b, int d, int a) { jw(b, 0x93407C00u | (unsigned)a << 5 | (unsigned)d); } /* sxtw */
+/* d = cond ? a : c, after jm_cmp */
+static void jm_csel(JBuf *b, int d, int a, int c, int cond) {
+    jw(b, a_rrr(0x9A800000u, d, a, c) | (unsigned)a_cc[cond] << 12);
+}
+static void jm_fcsel(JBuf *b, int d, int a, int c, int cond) {
+    jw(b, a_rrr(0x1E600C00u, d, a, c) | (unsigned)a_cc[cond] << 12);
+}
+/* d = a / c or a % c, c not 0 (sdiv by -1 wraps, as the instruction does) */
+#define JM_DIV_NEG1 1
+static void jm_divr(JBuf *b, int d, int a, int c, bool rem) {
+    jw(b, a_rrr(A_SDIV, rem ? JR_S2 : d, a, c));
+    if (rem) jw(b, 0x9B008000u | (unsigned)c << 16 | (unsigned)a << 10 | (unsigned)JR_S2 << 5 | (unsigned)d); /* msub */
+}
+enum { JU_NEG, JU_ABS, JU_NOT, JU_POPCNT, JU_CLZ, JU_CTZ };
+static void jm_iun(JBuf *b, int op, int d, int a) {
+    switch (op) {
+    case JU_NEG: jw(b, a_rrr(A_SUB, d, XZR, a)); break;
+    case JU_ABS:
+        jm_cmpi(b, a, 0);
+        jw(b, a_rrr(0xDA800400u, d, a, a) | 5u << 12); /* csneg d, a, a, pl */
+        break;
+    case JU_NOT: jw(b, a_rrr(0xAA200000u, d, XZR, a)); break; /* orn */
+    case JU_POPCNT:
+        jm_fmov_from_x(b, JF_S0, a);
+        jw(b, 0x0E205800u | (unsigned)JF_S0 << 5 | (unsigned)JF_S0); /* cnt v.8b */
+        jw(b, 0x0E31B800u | (unsigned)JF_S0 << 5 | (unsigned)JF_S0); /* addv b, v.8b */
+        jm_fmov_to_x(b, d, JF_S0);
+        break;
+    case JU_CLZ: jw(b, 0xDAC01000u | (unsigned)a << 5 | (unsigned)d); break;
+    default:
+        jw(b, 0xDAC00000u | (unsigned)a << 5 | (unsigned)d); /* rbit */
+        jw(b, 0xDAC01000u | (unsigned)d << 5 | (unsigned)d);
+        break;
+    }
+}
+enum { JN_FLOOR, JN_CEIL, JN_TRUNC, JN_ROUND };
+static void jm_frnd(JBuf *b, int op, int d, int a) {
+    static const uint32_t ops[] = {0x1E654000u, 0x1E64C000u, 0x1E65C000u, 0x1E664000u}; /* frintm, p, z, a */
+    jw(b, ops[op] | (unsigned)a << 5 | (unsigned)d);
+}
+static void jm_fma(JBuf *b, int d, int x, int y, int z) { jw(b, a_rrr(0x1F400000u, d, x, y) | (unsigned)z << 10); }
+/* d = (i64)a, saturating, 0 for a NaN (fcvtzs is arith_convert's). True: no value of a needs the interpreter */
+static bool jm_cvt_if(JBuf *b, int d, int a) {
+    jw(b, 0x9E780000u | (unsigned)a << 5 | (unsigned)d);
+    return true;
+}
+/* [n + m], bytes: 8, a sign-extended 4, or an f64 */
+static void jm_ldb(JBuf *b, int d, int n, int m) { jw(b, a_rrr(0xF8606800u, d, n, m)); }
+static void jm_stb(JBuf *b, int s, int n, int m) { jw(b, a_rrr(0xF8206800u, s, n, m)); }
+static void jm_lds32b(JBuf *b, int d, int n, int m) { jw(b, a_rrr(0xB8A06800u, d, n, m)); }
+static void jm_st32b(JBuf *b, int s, int n, int m) { jw(b, a_rrr(0xB8206800u, s, n, m)); }
+static void jm_fldb(JBuf *b, int d, int n, int m) { jw(b, a_rrr(0xFC606800u, d, n, m)); }
+static void jm_fstb(JBuf *b, int s, int n, int m) { jw(b, a_rrr(0xFC206800u, s, n, m)); }

@@ -533,17 +533,22 @@ them by emitting these shapes; nothing else changes.
 * **64-bit registers.** Arithmetic and moves on `i64`/`u64` in `I` registers and
   `f64` in `F` registers, with register or constant operands (`add I0, I1, I2`,
   `add I0, 1`, `mul F0, F1, 2.0`, `div F0, 1.0, F1`), shifts (`shl I0, I1, 3`,
-  `sar I0, I1`), `sqrt`, `neg` and `abs` of `f64` registers (`sqrt F0` in place,
-  or `sqrt F0, F1`), `cvt.f64.i64 F0, I0`, `bitcast` between an `I` and an `F`
+  `sar I0, I1`), `min` and `max` of `i64`, `div` and `rem` of `i64` by a register or
+  a constant, one-operand integer arithmetic (`neg`, `abs`, `not`, `popcnt`,
+  `clz`, `ctz`), `sqrt`, `neg`, `abs`, `floor`, `ceil`, `round` and `trunc` of
+  `f64` registers (`sqrt F0` in place, or `sqrt F0, F1`), `fma.f64` of
+  registers, `cvt.f64.i64 F0, I0` and `cvt.i64.f64 I0, F0`, `bitcast` between an `I` and an `F`
   register or of a literal (`bitcast.f64.i64 F0, I0`, `bitcast.i64.f64 I0, F0`,
   `bitcast.f64.i64 F0, 4602678819172646912`), and compare-and-branch on them
   (`blt I0, I1, L`, `bge F0, 0.5, L`), signed or unsigned (`bge.u64 I0, I1, L`:
-  one bounds check for `0 <= i < n`). Narrow types (`i32`, `u8`, ...) take the
-  general path, because they must wrap, except for bytes of raw memory
-  (below).
-* **Set-compares** of `f64` registers and constants (`slt.f64 I0, F0, F1`,
+  one bounds check for `0 <= i < n`). Of the narrow types, `i32` add, sub, mul,
+  and, or, xor and compare-and-branch are fast too; the others (`u8`, `i16`,
+  `u32`, ...) take the general path, except for bytes of raw memory (below).
+* **Set-compares** of `i64` or `f64` registers and constants (`slt I0, I1, 10`,
   `seq.f64 I0, F0, 0.0`, all six), and reference identity (`seq.r I0, R0, R1`,
-  `sne.r I0, R0, null`).
+  `sne.r I0, R0, null`). `sel` of 64-bit registers and constants
+  (`sel I0, I1, I2, 0`, `sel.f64 F0, I1, F1, F2`, `sel.r R0, I1, R1, null`):
+  a choice with no branch to predict.
 * **Calls with registers and constants as arguments**, and registers as results,
   of the declared 64-bit types: `call f (I1, F0, R2) -> (I3)`,
   `call f (F0, null) -> (F1, R1)`. A constant can be an integer or float for a
@@ -582,7 +587,8 @@ them by emitting these shapes; nothing else changes.
   that way, although it executes more instructions.
 * **Lists:** `lpush R0, I1, F2, R3` of untyped register values and constants
   (`lpush R0, "x", 0.0, R1, I1`), while the list has room: each value is
-  tagged with its register's or constant's type. Growing the list takes the
+  tagged with its register's or constant's type. `lpop I0, R0` of a value of the
+  register's own type. Growing the list takes the
   general path, so create lists with their final capacity (`lnew R0, n`) when
   it is known.
 * **Objects:** `new R0, Point`; `lnew R0` and `lnew R0, 8`; `isa I0, R0, Point`,
@@ -595,10 +601,13 @@ them by emitting these shapes; nothing else changes.
   default (`mget I0, R1, R2, -1`), when the value has the bank's 64-bit type;
   `mnew R0`; `mset R0, key, value` and `mhas I0, R1, key` with the key in a
   register or a string constant and the value in a register.
-* **Raw memory:** a byte at a register index, loaded into an `I` register,
-  stored from one or as a constant, or tested and branched on
-  (`mov.u8 I0, P1{I2}`, `mov.u8 P1{I2}, 1`, `bnz.u8 P1{I2}, L`). Other widths
-  and other addressing take the general path.
+* **Strings:** `strcmp I0, R0, R1` of two strings.
+* **Raw memory:** `i64`, `u64`, `i32`, `u8`, `f64` and `p` loaded into a register, and
+  integers of 8, 4 or 1 bytes, `f64` and `p` stored from one or as a constant, at
+  `[P1]`, `P1[3]`, `P1{12}`, `P1[I2+1]` or `P1{I2*4+8}` (`mov I0, P1[2]`,
+  `mov.f64 P1[I2], F0`, `mov.i32 P1{I2*4}, 0`); and a byte at a register index
+  tested and branched on (`bnz.u8 P1{I2}, L`). The stack (`SP[..]`, `FP[..]`),
+  a pointer into it or into globals, and other types take the general path.
 
 Other allocating instructions (`strcat` of other operands, an `lpush` that
 grows its list, ...) take the general path. To see which of a

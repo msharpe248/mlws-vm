@@ -57,8 +57,11 @@ installed.
 
 The JIT compiles the quickened forms ([PERFORMANCE.md](PERFORMANCE.md#how-the-interpreter-is-made-fast)):
 
-* moves, integer and float arithmetic, shifts, division and remainder by a
-  constant, sqrt, neg and abs, conversions and bit casts;
+* moves, integer and float arithmetic, `i32` arithmetic, shifts, `min` and
+  `max`, division and remainder, one-operand arithmetic of integers and floats,
+  roundings, `fma`, `sel`, conversions and bit casts (on x86-64, `popcnt`, `fma`,
+  and `floor`, `ceil` and `trunc` where the processor has instructions for them,
+  and `round`, half away from zero, never: those are stepped);
 * compares into a register and compare-and-branch, signed, unsigned and
   float, `jmp`, `jtab`;
 * calls, closure calls, returns and tail calls;
@@ -67,19 +70,20 @@ The JIT compiles the quickened forms ([PERFORMANCE.md](PERFORMANCE.md#how-the-in
   constants stored to fields, elements and globals,
   `new` and `lnew` (for a struct, and for a list whose storage is inside
   it, the allocator's pointer bump in machine code: DESIGN.md §11.2),
-  `lpush` (a full list grown by a call of C, in a stub out of the way),
+  `lpush` (a full list grown by a call of C, in a stub out of the way), `lpop`,
   `mget` of a constant key or a key in a register,
   `mnew`, `mset` and `mhas` (by calls of C),
   `ldv`, `typeof`, `isa`, `bisa`, `bnisa`, and a tuple's tag test;
-* bytes of raw memory at a register index, loaded, stored (a register or a
-  constant) and tested by `bz`/`bnz` (`mov.u8 I0, P1{I2}`,
-  `bnz.u8 P1{I2}, L`), each checking the segment and the bounds;
+* raw memory loaded and stored (a register or a constant) by type, at an
+  offset or a scaled register index, and bytes of it tested by `bz`/`bnz`
+  (`mov.f64 F0, P1[I2]`, `bnz.u8 P1{I2}, L`), each checking the segment, and
+  that its first and last bytes are inside;
 * the string builders, `strcat`, `bufcat`, `tostr`, `substr`, `bufnew` and
-  `bufpush`, by calls of their quickened forms' C functions.
+  `bufpush`, and `strcmp`, by calls of their quickened forms' C functions.
 
 It also compiles a few generic instructions that have no quickened form,
 from their operands: `i64` and `u64` add, sub, mul, and, or, xor (of any
-number of operands) and compares into a register, of I registers, constants
+number of operands) and compares into a register, with constants
 and closure captures; and `f64` add, sub, mul and div of F registers,
 constants and list or array elements, into an F register or an element
 (`add.f64 R1[I2], R3[I2]`).

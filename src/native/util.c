@@ -10,6 +10,7 @@
  * east of UTC. Only time.local_offset asks the operating system. */
 #include "../heap/heap.h"
 #include "../core/builtins.h"
+#include "../core/crc32.h"
 #include "../core/sha256.h"
 #include "../platform/platform.h"
 
@@ -250,23 +251,11 @@ static void n_time_local_offset(Process *p, Word *a, Word *r) {
 
 /* ---- hashes ------------------------------------------------------------------------- */
 
-static uint32_t crc_table[256]; /* filled when the natives are registered, before any worker runs */
-
-static void crc_init(void) {
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-        crc_table[i] = c;
-    }
-}
-
 /* hash.crc32(data) -> u32: the CRC-32 of zlib, PNG and Ethernet */
 static void n_crc32(Process *p, Word *a, Word *r) {
     uint32_t n;
     const uint8_t *s = data_arg(p, a[0], &n);
-    uint32_t c = 0xFFFFFFFFu;
-    for (uint32_t i = 0; i < n; i++) c = crc_table[(c ^ s[i]) & 0xFF] ^ (c >> 8);
-    r[0].u = c ^ 0xFFFFFFFFu;
+    r[0].u = crc32(s, n);
 }
 
 static void n_sha256(Process *p, Word *a, Word *r) {
@@ -457,64 +446,68 @@ static void n_base64_encode(Process *p, Word *a, Word *r) {
     const uint8_t *s = data_arg(p, a[0], &n);
     bool url = a[1].i != 0;
     const char *A = url ? B64URL : B64;
-    StrBuf b = {0};
-    uint32_t i = 0;
-    for (; i + 3 <= n; i += 3) {
-        uint32_t v = (uint32_t)s[i] << 16 | (uint32_t)s[i + 1] << 8 | s[i + 2];
-        sb_putc(&b, A[v >> 18]), sb_putc(&b, A[v >> 12 & 63]), sb_putc(&b, A[v >> 6 & 63]), sb_putc(&b, A[v & 63]);
+    uint32_t left = n % 3;
+    ObjString *o = str_alloc(p, (size_t)n / 3 * 4 + (!left ? 0 : url ? left + 1 : 4));
+    char *t = o->data;
+    for (const uint8_t *end = s + (n - left); s < end; s += 3, t += 4) {
+        uint32_t v = (uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2];
+        t[0] = A[v >> 18], t[1] = A[v >> 12 & 63], t[2] = A[v >> 6 & 63], t[3] = A[v & 63];
     }
-    if (n - i == 1) {
-        uint32_t v = (uint32_t)s[i] << 16;
-        sb_putc(&b, A[v >> 18]), sb_putc(&b, A[v >> 12 & 63]);
-        if (!url) sb_puts(&b, "==");
-    } else if (n - i == 2) {
-        uint32_t v = (uint32_t)s[i] << 16 | (uint32_t)s[i + 1] << 8;
-        sb_putc(&b, A[v >> 18]), sb_putc(&b, A[v >> 12 & 63]), sb_putc(&b, A[v >> 6 & 63]);
-        if (!url) sb_putc(&b, '=');
+    if (left) {
+        uint32_t v = (uint32_t)s[0] << 16 | (left == 2 ? (uint32_t)s[1] << 8 : 0);
+        *t++ = A[v >> 18], *t++ = A[v >> 12 & 63];
+        if (left == 2) *t++ = A[v >> 6 & 63];
+        if (!url) memset(t, '=', 3 - left);
     }
-    r[0] = sb_string(p, &b);
+    r[0].r = o;
 }
 
-static int b64_val(int c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+' || c == '-') return 62;
-    if (c == '/' || c == '_') return 63;
-    return -1;
+static int8_t b64_val[256]; /* a character's value in either alphabet, or -1 */
+static void b64_init(void) {
+    memset(b64_val, -1, sizeof b64_val);
+    for (int i = 0; i < 64; i++) b64_val[(uint8_t)B64[i]] = b64_val[(uint8_t)B64URL[i]] = (int8_t)i;
 }
 
 /* base64.decode(text) -> bytes: either alphabet, padding optional, whitespace ignored */
 static void n_base64_decode(Process *p, Word *a, Word *r) {
     uint32_t n;
     const uint8_t *s = data_arg(p, a[0], &n);
-    StrBuf b = {0};
+    uint8_t *out = xmalloc((size_t)n / 4 * 3 + 3), *t = out;
     uint32_t acc = 0, bits = 0, pad = 0;
     for (uint32_t i = 0; i < n; i++) {
+        while (!bits && !pad && n - i >= 4) { /* four characters, as long as each is one */
+            int v0 = b64_val[s[i]], v1 = b64_val[s[i + 1]], v2 = b64_val[s[i + 2]], v3 = b64_val[s[i + 3]];
+            if ((v0 | v1 | v2 | v3) < 0) break;
+            uint32_t v = (uint32_t)v0 << 18 | (uint32_t)v1 << 12 | (uint32_t)v2 << 6 | (uint32_t)v3;
+            t[0] = (uint8_t)(v >> 16), t[1] = (uint8_t)(v >> 8), t[2] = (uint8_t)v;
+            t += 3;
+            i += 4;
+        }
+        if (i == n) break;
         int c = s[i];
         if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
         if (c == '=') {
             pad++;
             continue;
         }
-        int v = b64_val(c);
+        int v = b64_val[c];
         if (v < 0 || pad) {
-            sb_free(&b);
+            free(out);
             vm_trap(p, "E_PARSE", "base64.decode: unexpected '%c' at offset %u", c, i);
         }
         acc = acc << 6 | (uint32_t)v;
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            sb_putc(&b, (char)(acc >> bits & 0xFF));
+            *t++ = (uint8_t)(acc >> bits & 0xFF);
         }
     }
     if (bits >= 6 || pad > 2 || (acc & ((1u << bits) - 1))) { /* a lone 6-bit group, or stray bits */
-        sb_free(&b);
+        free(out);
         vm_trap(p, "E_PARSE", "base64.decode: the input is truncated");
     }
-    r[0] = new_bytes(p, b.s, b.n);
-    sb_free(&b);
+    r[0] = new_bytes(p, out, (size_t)(t - out));
+    free(out);
 }
 
 /* url.encode(text) -> text with every byte except A-Z a-z 0-9 - . _ ~ as %XX (RFC 3986) */
@@ -708,8 +701,20 @@ static int sort_cmp(Sorter *so, uint32_t i, uint32_t j) {
     return (c > 0) - (c < 0);
 }
 
+/* Whether the list is in order, or in strictly falling order, and so sorted
+ * when idx is turned around: a look that ends at the first pair that says no. */
+static bool sorted_already(Sorter *so, uint32_t *idx, uint32_t n) {
+    bool falls = sort_cmp(so, 1, 0) < 0;
+    for (uint32_t i = 2; i < n && !so->failed && !so->bad; i++)
+        if ((sort_cmp(so, i, i - 1) < 0) != falls) return false;
+    if (so->failed || so->bad) return false;
+    for (uint32_t i = 0; falls && i < n; i++) idx[i] = n - 1 - i;
+    return true;
+}
+
 /* A stable merge sort of the index array idx[0..n), using tmp. */
 static void merge_sort(Sorter *so, uint32_t *idx, uint32_t *tmp, uint32_t n) {
+    if (sorted_already(so, idx, n)) return;
     for (uint32_t w = 1; w < n && !so->failed && !so->bad; w *= 2) {
         for (uint32_t lo = 0; lo < n; lo += 2 * w) {
             uint32_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
@@ -727,6 +732,139 @@ static void merge_sort(Sorter *so, uint32_t *idx, uint32_t *tmp, uint32_t n) {
         }
         memcpy(idx, tmp, n * sizeof *idx);
     }
+}
+
+/* ---- lists of one type, in natural order: no call for a comparison ---- */
+
+/* n words by their unsigned value, a byte at a time from the lowest (a byte
+ * that all of them share takes no pass). */
+static void radix_sort(uint64_t *v, uint32_t n) {
+    uint32_t(*count)[256] = xcalloc(8, sizeof *count);
+    for (uint32_t i = 0; i < n; i++)
+        for (int k = 0; k < 8; k++) count[k][v[i] >> (8 * k) & 0xFF]++;
+    uint64_t *tmp = xmalloc((size_t)n * sizeof *tmp), *from = v, *to = tmp;
+    for (int k = 0; k < 8; k++) {
+        if (count[k][from[0] >> (8 * k) & 0xFF] == n) continue;
+        uint32_t at = 0;
+        for (int b = 0; b < 256; b++) {
+            uint32_t c = count[k][b];
+            count[k][b] = at;
+            at += c;
+        }
+        for (uint32_t i = 0; i < n; i++) to[count[k][from[i] >> (8 * k) & 0xFF]++] = from[i];
+        uint64_t *was = from;
+        from = to;
+        to = was;
+    }
+    if (from != v) memcpy(v, from, (size_t)n * sizeof *v);
+    free(tmp);
+    free(count);
+}
+
+static void word_sort(uint64_t *v, uint32_t n) {
+    if (n > 64) {
+        radix_sort(v, n);
+        return;
+    }
+    for (uint32_t i = 1; i < n; i++) { /* insertion */
+        uint64_t x = v[i];
+        uint32_t k = i;
+        for (; k && v[k - 1] > x; k--) v[k] = v[k - 1];
+        v[k] = x;
+    }
+}
+
+/* Numbers of one type: sorted as words whose unsigned order is theirs. False
+ * if that is not so: NaNs are all alike, as 0 and -0 are, and keep their order. */
+static bool sort_numbers(ObjList *l) {
+    MlwsType t = (MlwsType)l->tags[0];
+    bool f = type_bank(t) == BANK_F;
+    uint64_t flip = t == T_U64 ? 0 : (uint64_t)1 << 63;
+    uint32_t n = l->len, sorted = 1;
+    if (f) {
+        for (uint32_t i = 0; i < n; i++)
+            if (l->items[i].f != l->items[i].f || l->items[i].u == flip) return false;
+        while (sorted < n && l->items[sorted].f >= l->items[sorted - 1].f) sorted++;
+    } else {
+        while (sorted < n && (l->items[sorted].u ^ flip) >= (l->items[sorted - 1].u ^ flip)) sorted++;
+    }
+    if (sorted == n) return true;
+    uint64_t *v = xmalloc((size_t)n * sizeof *v);
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t u = l->items[i].u;
+        v[i] = f && u >> 63 ? ~u : u ^ flip; /* (a negative double: the larger its bits, the less it is) */
+    }
+    word_sort(v, n);
+    for (uint32_t i = 0; i < n; i++) l->items[i].u = f && !(v[i] >> 63) ? ~v[i] : v[i] ^ flip;
+    free(v);
+    return true;
+}
+
+/* A string or byte buffer to sort: its first 8 bytes as a number, which most
+ * comparisons need no more than, and which element it is. */
+typedef struct {
+    uint64_t first;
+    uint32_t i, len;
+    const uint8_t *data;
+} StrKey;
+
+static bool str_after(const StrKey *a, const StrKey *b) { /* a > b */
+    if (a->first != b->first) return a->first > b->first;
+    int c = memcmp(a->data, b->data, a->len < b->len ? a->len : b->len);
+    return c ? c > 0 : a->len > b->len;
+}
+
+/* Strings and byte buffers, bytewise: a stable merge sort. False if there is
+ * anything else among them. */
+static bool sort_strings(Process *p, ObjList *l) {
+    uint32_t n = l->len;
+    for (uint32_t i = 0; i < n; i++) {
+        const Obj *o = l->items[i].r;
+        if (!o || (o->kind != OBJ_STRING && o->kind != OBJ_BYTES)) return false;
+    }
+    StrKey *v = xmalloc(2 * (size_t)n * sizeof *v), *from = v, *to = v + n;
+    for (uint32_t i = 0; i < n; i++) {
+        StrKey *k = &v[i];
+        k->i = i;
+        k->data = data_arg(p, l->items[i], &k->len);
+        k->first = 0;
+        for (uint32_t b = 0; b < 8; b++) k->first = k->first << 8 | (b < k->len ? k->data[b] : 0);
+    }
+    enum { RUN = 8 }; /* runs of these by insertion */
+    for (uint32_t lo = 0; lo < n; lo += RUN)
+        for (uint32_t i = lo + 1; i < n && i < lo + RUN; i++) {
+            StrKey x = v[i];
+            uint32_t k = i;
+            for (; k > lo && str_after(&v[k - 1], &x); k--) v[k] = v[k - 1];
+            v[k] = x;
+        }
+    for (uint32_t w = RUN; w < n; w *= 2) {
+        for (uint32_t lo = 0; lo < n; lo += 2 * w) {
+            uint32_t mid = n - lo > w ? lo + w : n, hi = n - lo > 2 * w ? lo + 2 * w : n;
+            uint32_t a = lo, b = mid, k = lo;
+            if (b < hi && str_after(&from[b - 1], &from[b])) /* (in order already: as they are) */
+                while (a < mid && b < hi) to[k++] = str_after(&from[a], &from[b]) ? from[b++] : from[a++];
+            while (a < mid) to[k++] = from[a++];
+            while (b < hi) to[k++] = from[b++];
+        }
+        StrKey *was = from;
+        from = to;
+        to = was;
+    }
+    Word *items = xmalloc((size_t)n * sizeof *items);
+    for (uint32_t i = 0; i < n; i++) items[i] = l->items[from[i].i];
+    memcpy(l->items, items, (size_t)n * sizeof *items);
+    free(items);
+    free(v);
+    return true;
+}
+
+static bool sort_typed(Process *p, ObjList *l) {
+    for (uint32_t i = 1; i < l->len; i++)
+        if (l->tags[i] != l->tags[0]) return false;
+    if (type_is_ref((MlwsType)l->tags[0])) return sort_strings(p, l);
+    int bank = type_bank((MlwsType)l->tags[0]);
+    return (bank == BANK_I || bank == BANK_F) && sort_numbers(l);
 }
 
 /* A closure called back failed: raise what it threw, or why it stopped. */
@@ -754,7 +892,7 @@ static void n_list_sort(Process *p, Word *a, Word *r) {
     ObjList *l = list_arg(p, a[0]);
     ObjClosure *cl = closure_arg(p, a[1], 2);
     uint32_t n = l->len;
-    if (n < 2) return;
+    if (n < 2 || (!cl && sort_typed(p, l))) return;
     /* The comparator may change the list, or drop it: sort a pinned copy. */
     ObjList *snap = list_new(p, n);
     for (uint32_t i = 0; i < n; i++) list_push(p, snap, l->items[i], l->tags[i]);
@@ -1015,7 +1153,8 @@ static const NativeDef UTIL_NATIVES[] = {
 };
 
 void natives_register_util(VM *vm) {
-    crc_init();
+    crc32_init();
+    b64_init();
     for (size_t i = 0; i < sizeof UTIL_NATIVES / sizeof UTIL_NATIVES[0]; i++) vm_register_native(vm, &UTIL_NATIVES[i]);
 }
 

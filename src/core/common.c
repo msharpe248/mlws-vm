@@ -6,6 +6,9 @@
 
 #include <math.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <malloc.h> /* _aligned_malloc */
+#endif
 #if defined(_WIN32) && !defined(S_ISREG)
 #define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
 #endif
@@ -33,6 +36,26 @@ void *xrealloc(void *p, size_t n) {
     return p;
 }
 
+void *xalloc_line(size_t n) {
+    void *p = NULL;
+    n = (n + CACHE_LINE - 1) & ~(size_t)(CACHE_LINE - 1);
+#ifdef _WIN32
+    p = _aligned_malloc(n, CACHE_LINE);
+#else
+    if (posix_memalign(&p, CACHE_LINE, n)) p = NULL;
+#endif
+    if (!p) oom();
+    return memset(p, 0, n);
+}
+
+void xfree_line(void *p) {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    free(p);
+#endif
+}
+
 char *xstrdup(const char *s) { return xstrndup(s, strlen(s)); }
 
 char *xstrndup(const char *s, size_t n) {
@@ -44,7 +67,7 @@ char *xstrndup(const char *s, size_t n) {
 
 /* ---- string builder ---------------------------------------------------- */
 
-static void sb_reserve(StrBuf *b, size_t extra) {
+void sb_reserve(StrBuf *b, size_t extra) {
     if (b->n + extra + 1 > b->cap) {
         size_t nc = b->cap ? b->cap * 2 : 64;
         while (nc < b->n + extra + 1) nc *= 2;
@@ -53,11 +76,6 @@ static void sb_reserve(StrBuf *b, size_t extra) {
     }
 }
 
-void sb_putc(StrBuf *b, char c) {
-    sb_reserve(b, 1);
-    b->s[b->n++] = c;
-    b->s[b->n] = 0;
-}
 
 void sb_putn(StrBuf *b, const char *s, size_t n) {
     sb_reserve(b, n);
@@ -212,44 +230,6 @@ void smap_free(StrMap *m) {
     free(m->keys);
     free(m->vals);
     memset(m, 0, sizeof *m);
-}
-
-void fmt_double(double d, char *buf, size_t n) {
-    if (d != d) {
-        snprintf(buf, n, "nan");
-        return;
-    }
-    if (d > 1.7976931348623157e308 || d < -1.7976931348623157e308) {
-        snprintf(buf, n, d < 0 ? "-inf" : "inf");
-        return;
-    }
-    if (d == 0.0) {
-        snprintf(buf, n, signbit(d) ? "-0" : "0");
-        return;
-    }
-    /* Fast path: exact integers within double's 53-bit significand (plain form). */
-    if (d > -9007199254740992.0 && d < 9007199254740992.0) {
-        int64_t iv = (int64_t)d;
-        if ((double)iv == d) {
-            snprintf(buf, n, "%lld", (long long)iv);
-            return;
-        }
-    }
-    /* Binary search for the fewest decimal digits that round-trip to d, then
-     * plain form from 1e-4 up to 1e16, as Python's repr chooses. */
-    char tmp[48];
-    int lo = 1, hi = 17;
-    while (lo < hi) {
-        int mid = (lo + hi) >> 1;
-        snprintf(tmp, sizeof tmp, "%.*e", mid - 1, d);
-        if (strtod(tmp, NULL) == d) hi = mid;
-        else lo = mid + 1;
-    }
-    int prec = lo;
-    snprintf(tmp, sizeof tmp, "%.*e", prec - 1, d);
-    int x = atoi(strchr(tmp, 'e') + 1); /* the decimal exponent */
-    if (x >= -4 && x < 16) snprintf(buf, n, "%.*f", prec - 1 - x > 0 ? prec - 1 - x : 0, d);
-    else snprintf(buf, n, "%.*g", prec, d);
 }
 
 /* ---- errors -------------------------------------------------------------- */

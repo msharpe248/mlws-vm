@@ -137,7 +137,7 @@ and V8) get a free run by moving every survivor out, which needs them to
 update every reference to a moved object.
 
 MLWSVM uses *mark-region* allocation, the idea of Blackburn and McKinley's
-Immix collector. Small objects (up to 256 bytes) live in the process's
+Immix collector. Small objects (up to 2 KiB) live in the process's
 *chunks*. A chunk is divided into *lines* of 128 bytes, each with a mark
 byte. A collection marks the lines that surviving objects lie on. The runs
 of unmarked lines are *holes*, and the allocator bumps a pointer through
@@ -195,7 +195,10 @@ long enough), or moves to the next chunk
 with free lines, or makes a new chunk.
 
 Chunks start at 1 KiB and double up to 64 KiB, so a process that holds a
-few objects stays small. Objects larger than 256 bytes come from `malloc`
+few objects stays small. An object of more than 256 bytes that does not fit
+the current hole goes to a second hole kept for such objects (`over_alloc`),
+so that the small holes it would have to pass over are not wasted. Objects
+larger than 2 KiB come from `malloc`
 and go on the list `Process.heap`. An object that owns memory besides
 itself (a byte buffer's bytes, a map's entries, a list's separate storage, a
 coroutine's stack, a C resource) goes on an *owner list*, for a reason the
@@ -393,6 +396,12 @@ the process has allocated `Process.nursery` bytes. It starts at 64 KiB
 doubles, up to 16 MiB, while a minor collection promotes more than an
 eighth of it: a program building a structure larger than the nursery would
 otherwise have it caught half-built, promoted, and left to die old.
+
+A minor collection skips the old objects, but not the roots: it reads every
+frame, every waiting message and every global again. With 40,000 frames on the
+call stack that is megabytes of reading after every 64 KiB of allocation. So
+`mark_roots` counts what it reads (`Process.root_bytes`), and `gc_threshold`
+lets the process allocate at least that much before the next collection.
 
 ## Why this collector
 

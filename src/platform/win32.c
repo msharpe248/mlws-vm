@@ -379,12 +379,12 @@ struct PlatLock {
 };
 
 PlatLock *plat_lock_new(void) {
-    PlatLock *l = xcalloc(1, sizeof *l);
+    PlatLock *l = xalloc_line(sizeof *l);
     InitializeSRWLock(&l->l);
     return l;
 }
 
-void plat_lock_free(PlatLock *l) { free(l); }
+void plat_lock_free(PlatLock *l) { xfree_line(l); }
 void plat_lock(PlatLock *l) { AcquireSRWLockExclusive(&l->l); }
 void plat_unlock(PlatLock *l) { ReleaseSRWLockExclusive(&l->l); }
 

@@ -83,6 +83,8 @@ static size_t space_before(const char *s, size_t n) {
 }
 
 /* The default text of a typed value (as tostr gives it, but strings unquoted). */
+static bool tag_is_int(uint8_t t) { return t >= T_B && t <= T_U64; }
+
 static void put_value(Process *p, StrBuf *b, Word v, uint8_t tag) {
     if (tag == T_R && v.r && ((Obj *)v.r)->kind == OBJ_STRING) {
         sb_putn(b, ((ObjString *)v.r)->data, ((ObjString *)v.r)->len);
@@ -92,8 +94,16 @@ static void put_value(Process *p, StrBuf *b, Word v, uint8_t tag) {
         sb_puts(b, "null");
         return;
     }
-    ObjString *s = value_to_string(p, v, (MlwsType)tag);
-    sb_putn(b, s->data, s->len);
+    char buf[64], *end = buf + sizeof buf;
+    if (tag == T_F32 || tag == T_F64) {
+        sb_putn(b, buf, fmt_double(v.f, buf, sizeof buf));
+    } else if (tag_is_int(tag) && tag != T_B && tag != T_C) {
+        char *at = tag >= T_I8 && tag <= T_I64 ? fmt_i64(end, v.i) : fmt_u64(end, v.u);
+        sb_putn(b, at, (size_t)(end - at));
+    } else {
+        ObjString *s = value_to_string(p, v, (MlwsType)tag);
+        sb_putn(b, s->data, s->len);
+    }
 }
 
 /* ---- text.format ---------------------------------------------------------------------- */
@@ -139,7 +149,6 @@ static void pad_out(StrBuf *out, const Spec *sp, const char *s, size_t n, bool n
     for (size_t i = 0; i < right; i++) sb_putc(out, sp->fill);
 }
 
-static bool tag_is_int(uint8_t t) { return t >= T_B && t <= T_U64; }
 
 static void format_one(Process *p, StrBuf *out, const Spec *sp, Word v, uint8_t tag) {
     StrBuf t = {0};
@@ -395,7 +404,7 @@ static void n_replace_n(Process *p, Word *a, Word *r) {
 static void re_finalize(void *ptr) { regex_free(ptr); }
 static const MlwsForeignType REGEX_T = {"regex", re_finalize};
 
-static const Regex *re_arg(Process *p, Word a) {
+static Regex *re_arg(Process *p, Word a) {
     ObjForeign *o = a.r;
     if (!o || o->h.kind != OBJ_FOREIGN || o->type != &REGEX_T)
         vm_trap(p, "E_TYPE", "expected a compiled regex (regex.compile)");
@@ -422,7 +431,7 @@ static void n_re_compile(Process *p, Word *a, Word *r) {
  * cannot be preempted, so a quota must see what it spends. */
 #define RE_STEPS_PER_INSN 8
 
-static bool re_search(Process *p, const Regex *re, const char *s, size_t n, size_t start, int64_t *caps) {
+static bool re_search(Process *p, Regex *re, const char *s, size_t n, size_t start, const int64_t **caps) {
     uint64_t left = p->quota[QUOTA_INSNS] > p->insns ? p->quota[QUOTA_INSNS] - p->insns : 0;
     uint64_t steps = left > UINT64_MAX / RE_STEPS_PER_INSN ? UINT64_MAX : left * RE_STEPS_PER_INSN, given = steps;
     int got = regex_search(re, s, n, start, caps, &steps);
@@ -440,29 +449,22 @@ static size_t re_after(const char *s, size_t n, const int64_t *caps) {
     return e;
 }
 
-/* Room for a match's offsets, on the heap: what follows may trap (the quota,
- * or the heap's), and then nothing here could free it. */
-static int64_t *re_caps(Process *p, const Regex *re) {
-    return (int64_t *)bytes_new(p, (int64_t)sizeof(int64_t) * 2 * (regex_groups(re) + 1))->data;
-}
-
 static void n_re_test(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
-    int64_t *caps = re_caps(p, re);
-    r[0].i = re_search(p, re, s, n, 0, caps);
+    r[0].i = re_search(p, re, s, n, 0, NULL);
 }
 
 /* find: each group's start and end, as a list of integers. */
 static void n_re_find(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
     if (a[2].i < 0 || a[2].i > (int64_t)n) vm_trap(p, "E_BOUNDS", "regex.find: offset %lld out of range", (long long)a[2].i);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     r[0].r = NULL;
-    if (re_search(p, re, s, n, (size_t)a[2].i, caps)) {
+    if (re_search(p, re, s, n, (size_t)a[2].i, &caps)) {
         int ns = 2 * (regex_groups(re) + 1);
         ObjList *l = list_new(p, ns);
         for (int k = 0; k < ns; k++) list_push(p, l, (Word){.i = caps[k]}, T_I64);
@@ -473,12 +475,12 @@ static void n_re_find(Process *p, Word *a, Word *r) {
 /* groups: the text of the match and of each group, null for one that took no part. */
 static void n_re_groups(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
     if (a[2].i < 0 || a[2].i > (int64_t)n) vm_trap(p, "E_BOUNDS", "regex.groups: offset %lld out of range", (long long)a[2].i);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     r[0].r = NULL;
-    if (re_search(p, re, s, n, (size_t)a[2].i, caps)) {
+    if (re_search(p, re, s, n, (size_t)a[2].i, &caps)) {
         int ng = regex_groups(re) + 1;
         ObjList *l = list_new(p, ng);
         for (int k = 0; k < ng; k++) {
@@ -491,12 +493,12 @@ static void n_re_groups(Process *p, Word *a, Word *r) {
 
 static void n_re_find_all(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     ObjList *l = list_new(p, 0);
     r[0].r = &l->h;
-    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, caps); at = re_after(s, n, caps)) {
+    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, &caps); at = re_after(s, n, caps)) {
         Word w = {.r = str_new(p, s + caps[0], (size_t)(caps[1] - caps[0]))};
         list_push(p, l, w, T_R);
     }
@@ -504,13 +506,13 @@ static void n_re_find_all(Process *p, Word *a, Word *r) {
 
 static void n_re_split(Process *p, Word *a, Word *r) {
     uint32_t n;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n);
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     ObjList *l = list_new(p, 0);
     r[0].r = &l->h;
     size_t last = 0;
-    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, caps); at = re_after(s, n, caps)) {
+    for (size_t at = 0; at <= n && re_search(p, re, s, n, at, &caps); at = re_after(s, n, caps)) {
         if (caps[0] == caps[1] && (caps[0] == 0 || caps[0] == (int64_t)n)) continue; /* nothing either side */
         Word w = {.r = str_new(p, s + last, (size_t)caps[0] - last)};
         list_push(p, l, w, T_R);
@@ -556,13 +558,13 @@ static void re_expand(Process *p, const Regex *re, ObjBytes *b, const char *s, c
 
 static void n_re_replace(Process *p, Word *a, Word *r) {
     uint32_t n, rn;
-    const Regex *re = re_arg(p, a[0]);
+    Regex *re = re_arg(p, a[0]);
     const char *s = str_arg(p, a[1], &n), *rep = str_arg(p, a[2], &rn);
     int64_t limit = a[3].i, count = 0;
-    int64_t *caps = re_caps(p, re);
+    const int64_t *caps;
     ObjBytes *b = bytes_new(p, 0);
     size_t last = 0;
-    for (size_t at = 0; at <= n && (limit < 0 || count < limit) && re_search(p, re, s, n, at, caps); at = re_after(s, n, caps), count++) {
+    for (size_t at = 0; at <= n && (limit < 0 || count < limit) && re_search(p, re, s, n, at, &caps); at = re_after(s, n, caps), count++) {
         bytes_append(p, b, s + last, (size_t)caps[0] - last);
         re_expand(p, re, b, s, caps, rep, rn);
         last = (size_t)caps[1];
@@ -830,6 +832,15 @@ static void n_from_chars(Process *p, Word *a, Word *r) {
 /* ---- JSON: parsing ---------------------------------------------------------------------------- */
 
 #define JSON_DEPTH 256
+#define JSON_KEYS 64
+
+/* Whether any of 8 bytes is a quote, a backslash or below a space: a string's
+ * characters that are not themselves in JSON. */
+static inline bool json_special(uint64_t w) {
+    const uint64_t ones = 0x0101010101010101u, high = 0x8080808080808080u;
+    uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
+    return (((w - ones * 0x20) & ~w) | ((quote - ones) & ~quote) | ((slash - ones) & ~slash)) & high;
+}
 
 typedef struct {
     Process *p;
@@ -838,6 +849,7 @@ typedef struct {
     jmp_buf *esc; /* text_json_parse: where an error goes instead of a trap */
     char *err;
     size_t errlen;
+    ObjString *keys[JSON_KEYS]; /* the last key read of each hash */
 } JP;
 
 MLWS_NORETURN static void jerr(JP *j, const char *what) {
@@ -879,10 +891,38 @@ static uint32_t jhex4(JP *j) {
     return v;
 }
 
-static ObjString *jstring(JP *j) {
-    j->i++; /* the opening quote */
+/* The bytes of a string from i on that stand for themselves: where they end. */
+static size_t jplain(const JP *j, size_t i) {
+    const char *s = j->s;
+    for (uint64_t w; j->n - i >= sizeof w; i += sizeof w) {
+        memcpy(&w, s + i, sizeof w);
+        if (json_special(w)) break;
+    }
+    while (i < j->n && s[i] != '"' && s[i] != '\\' && (unsigned char)s[i] >= 0x20) i++;
+    return i;
+}
+
+/* key: an object's. Objects in a list tend to have the same ones, so the last
+ * few are kept: a string made once, whose hash is computed once. */
+static ObjString *jstring(JP *j, bool key) {
+    size_t st = ++j->i; /* past the opening quote */
+    j->i = jplain(j, st);
+    if (j->i < j->n && j->s[j->i] == '"') { /* no escapes: it is there as it is */
+        const char *at = j->s + st;
+        size_t len = j->i++ - st;
+        if (!key) return str_new(j->p, at, len);
+        unsigned h = (unsigned)len;
+        if (len) h = h * 5 + (unsigned char)at[0] * 3 + (unsigned char)at[len / 2] * 7 + (unsigned char)at[len - 1];
+        ObjString **k = &j->keys[h % JSON_KEYS];
+        if (!*k || (*k)->len != len || memcmp((*k)->data, at, len)) *k = str_new(j->p, at, len);
+        return *k;
+    }
     StrBuf b = {0};
+    sb_putn(&b, j->s + st, j->i - st);
     for (;;) {
+        size_t run = jplain(j, j->i);
+        sb_putn(&b, j->s + j->i, run - j->i);
+        j->i = run;
         if (j->i >= j->n) {
             sb_free(&b);
             jerr(j, "unterminated string");
@@ -894,11 +934,7 @@ static ObjString *jstring(JP *j) {
             j->i--;
             jerr(j, "control character in a string");
         }
-        if (c != '\\') {
-            sb_putc(&b, (char)c);
-            continue;
-        }
-        if (j->i >= j->n) break;
+        if (j->i >= j->n) continue; /* a backslash at the end: unterminated */
         char e = j->s[j->i++];
         switch (e) {
         case '"': sb_putc(&b, '"'); break;
@@ -935,33 +971,47 @@ static ObjString *jstring(JP *j) {
 
 static void jvalue(JP *j, int depth, Word *v, uint8_t *tag);
 
+static inline bool jdigit(const JP *j) { return j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9'; }
+
+/* The digits at i, added to m while they fit: how many did not. */
+static int64_t jdigits(JP *j, uint64_t *m) {
+    size_t st = j->i;
+    int64_t over = 0;
+    for (; jdigit(j); j->i++) {
+        if (over || *m > (UINT64_MAX - 9) / 10) over++;
+        else *m = *m * 10 + (uint64_t)(j->s[j->i] - '0');
+    }
+    if (j->i == st) jerr(j, "bad number");
+    return over;
+}
+
 static void jnumber(JP *j, Word *v, uint8_t *tag) {
     size_t st = j->i;
-    bool integral = true;
-    if (j->s[j->i] == '-') j->i++;
-    if (j->i >= j->n || !(j->s[j->i] >= '0' && j->s[j->i] <= '9')) jerr(j, "bad number");
-    if (j->s[j->i] == '0') j->i++;
-    else
-        while (j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9') j->i++;
+    bool integral = true, neg = j->s[j->i] == '-';
+    uint64_t m = 0; /* its digits */
+    int64_t over = 0, exp = 0;
+    if (neg) j->i++;
+    if (jdigit(j) && j->s[j->i] == '0') j->i++;
+    else over = jdigits(j, &m);
     if (j->i < j->n && j->s[j->i] == '.') {
         integral = false;
-        j->i++;
-        if (j->i >= j->n || !(j->s[j->i] >= '0' && j->s[j->i] <= '9')) jerr(j, "bad number");
-        while (j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9') j->i++;
+        size_t point = ++j->i;
+        over += jdigits(j, &m);
+        exp = -(int64_t)(j->i - point);
     }
     if (j->i < j->n && (j->s[j->i] == 'e' || j->s[j->i] == 'E')) {
         integral = false;
         j->i++;
-        if (j->i < j->n && (j->s[j->i] == '+' || j->s[j->i] == '-')) j->i++;
-        if (j->i >= j->n || !(j->s[j->i] >= '0' && j->s[j->i] <= '9')) jerr(j, "bad number");
-        while (j->i < j->n && j->s[j->i] >= '0' && j->s[j->i] <= '9') j->i++;
+        bool down = j->i < j->n && j->s[j->i] == '-';
+        if (down || (j->i < j->n && j->s[j->i] == '+')) j->i++;
+        uint64_t e = 0;
+        if (jdigits(j, &e) || e > 100000) e = 100000;
+        exp += down ? -(int64_t)e : (int64_t)e;
     }
     char buf[64];
     size_t len = j->i - st;
-    if (integral && len < 19) { /* fits in an i64 for certain */
-        memcpy(buf, j->s + st, len);
-        buf[len] = 0;
-        v->i = strtoll(buf, NULL, 10);
+    if (integral && !over && m <= INT64_MAX) {
+        v->i = neg ? -(int64_t)m : (int64_t)m;
         *tag = T_I64;
         return;
     }
@@ -977,12 +1027,16 @@ static void jnumber(JP *j, Word *v, uint8_t *tag) {
         }
         return;
     }
+    *tag = T_F64;
+    if (!over && exp >= -100 && exp <= 100 && exact_double(m, (int)exp, &v->f)) {
+        if (neg) v->f = -v->f;
+        return;
+    }
     char *tmp = len < sizeof buf ? buf : xmalloc(len + 1);
     memcpy(tmp, j->s + st, len);
     tmp[len] = 0;
     v->f = strtod(tmp, NULL);
     if (tmp != buf) free(tmp);
-    *tag = T_F64;
 }
 
 static void jvalue(JP *j, int depth, Word *v, uint8_t *tag) {
@@ -1003,7 +1057,7 @@ static void jvalue(JP *j, int depth, Word *v, uint8_t *tag) {
         for (;;) {
             jws(j);
             if (j->i >= j->n || j->s[j->i] != '"') jerr(j, "expected a string key");
-            Word k = {.r = jstring(j)}, val;
+            Word k = {.r = jstring(j, true)}, val;
             uint8_t vt;
             jws(j);
             if (j->i >= j->n || j->s[j->i] != ':') jerr(j, "expected ':'");
@@ -1050,7 +1104,7 @@ static void jvalue(JP *j, int depth, Word *v, uint8_t *tag) {
         }
     }
     if (c == '"') {
-        v->r = jstring(j);
+        v->r = jstring(j, false);
         *tag = T_R;
         return;
     }
@@ -1076,7 +1130,7 @@ static void jvalue(JP *j, int depth, Word *v, uint8_t *tag) {
  * finding out stays in heap, a scratch process its caller resets. */
 bool text_json_parse(Process *heap, const char *s, size_t n, Word *v, uint8_t *tag, char *err, size_t errlen) {
     jmp_buf esc;
-    JP j = {heap, s, n, 0, &esc, err, errlen};
+    JP j = {heap, s, n, 0, &esc, err, errlen, {0}};
     if (setjmp(esc)) return false;
     jvalue(&j, 0, v, tag);
     jws(&j);
@@ -1087,7 +1141,7 @@ bool text_json_parse(Process *heap, const char *s, size_t n, Word *v, uint8_t *t
 static void jparse(Process *p, Word a, Word *v, uint8_t *tag) {
     uint32_t n;
     const char *s = str_arg(p, a, &n);
-    JP j = {p, s, n, 0, NULL, NULL, 0};
+    JP j = {p, s, n, 0, NULL, NULL, 0, {0}};
     jvalue(&j, 0, v, tag);
     jws(&j);
     if (j.i != j.n) jerr(&j, "unexpected text after the value");
@@ -1129,19 +1183,36 @@ MLWS_NORETURN static void jwerr(JW *w, const char *fmt, const char *arg) {
 }
 
 static void jw_string(JW *w, const char *s, size_t n) {
-    if (!utf8_valid((const unsigned char *)s, n)) jwerr(w, "json.stringify: %s is not valid UTF-8", "a string");
-    sb_putc(&w->b, '"');
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == '"') sb_puts(&w->b, "\\\"");
-        else if (c == '\\') sb_puts(&w->b, "\\\\");
-        else if (c == '\n') sb_puts(&w->b, "\\n");
-        else if (c == '\r') sb_puts(&w->b, "\\r");
-        else if (c == '\t') sb_puts(&w->b, "\\t");
-        else if (c < 0x20) sb_printf(&w->b, "\\u%04x", c);
-        else sb_putc(&w->b, (char)c);
+    StrBuf *b = &w->b;
+    sb_reserve(b, n + 2);
+    sb_putc(b, '"');
+    for (size_t i = 0;;) {
+        size_t st = i;
+        for (uint64_t v; n - i >= sizeof v; i += sizeof v) {
+            memcpy(&v, s + i, sizeof v);
+            if (json_special(v) || v & 0x8080808080808080u) break;
+        }
+        unsigned char c = 0;
+        while (i < n && (c = (unsigned char)s[i]) != '"' && c != '\\' && c >= 0x20) {
+            if (c < 0x80) {
+                i++;
+                continue;
+            }
+            size_t at = i;
+            uni_utf8_next((const unsigned char *)s, n, &i);
+            if (i - at < 2) jwerr(w, "json.stringify: %s is not valid UTF-8", "a string");
+        }
+        sb_putn(b, s + st, i - st);
+        if (i >= n) break;
+        i++;
+        if (c == '"') sb_putn(b, "\\\"", 2);
+        else if (c == '\\') sb_putn(b, "\\\\", 2);
+        else if (c == '\n') sb_putn(b, "\\n", 2);
+        else if (c == '\r') sb_putn(b, "\\r", 2);
+        else if (c == '\t') sb_putn(b, "\\t", 2);
+        else sb_printf(b, "\\u%04x", c);
     }
-    sb_putc(&w->b, '"');
+    sb_putc(b, '"');
 }
 
 static void jw_newline(JW *w, int depth) {
@@ -1183,9 +1254,7 @@ static void jw_value(JW *w, Word v, uint8_t tag, int depth) {
     }
     if (tag == T_F32 || tag == T_F64) {
         if (isnan(v.f) || isinf(v.f)) jwerr(w, "json.stringify: %s", "NaN and infinity have no JSON form");
-        char buf[64];
-        fmt_double(v.f, buf, sizeof buf);
-        sb_puts(&w->b, buf);
+        put_value(w->p, &w->b, v, tag);
         return;
     }
     if (tag != T_R) jwerr(w, "json.stringify: %s", "pointers have no JSON form");

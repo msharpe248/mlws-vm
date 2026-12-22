@@ -1,0 +1,50 @@
+; list.sort with a comparator is stable: elements it calls equal keep their
+; order, in a list of any length and any pattern, among them those it looks
+; through only once (in order already, or in falling order). Here every list of
+; up to 6 elements with keys 0 to 2: element k is its key times 10, plus k, and
+; the comparator sees the key alone, so the sorted list must rise from each
+; element to the next.
+.include "std/test.inc"
+
+.func by_key(i64 a, i64 b) -> i64
+    div I2, a, 10
+    div I3, b, 10
+    sub I2, I3
+    ret I2
+.endf
+
+.func check(i64 n, i64 pattern, ref cmp)   ; pattern: the keys, in base 3
+    lnew R1
+    mov I2, 0
+1:  rem I3, pattern, 3
+    div pattern, 3
+    mul I3, 10
+    add I3, I2
+    lpush R1, I3
+    inc I2
+    blt I2, n, 1b
+    ncall "list.sort" (R1, cmp)
+    len I2, R1
+    ASSERT_EQ I2, n
+    mov I2, 1
+2:  bge I2, n, 3f
+    sub I3, I2, 1
+    ASSERT_LT R1[I3], R1[I2], i64
+    inc I2
+    jmp 2b
+3:  ret
+.endf
+
+.func main
+    closure by_key () -> (R0)
+    mov I0, 1                          ; the length
+    mov I1, 3                          ; and how many patterns it has
+1:  mov I2, 0
+2:  call check (I0, I2, R0)
+    inc I2
+    blt I2, I1, 2b
+    mul I1, 3
+    inc I0
+    ble I0, 6, 1b
+    ret 0
+.endf

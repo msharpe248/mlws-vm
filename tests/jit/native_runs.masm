@@ -1,0 +1,100 @@
+; Machine code runs an instruction it does not compile by its handler, one at a
+; time ("stepped"), and goes on in the machine code after it. Some natives run
+; or charge instructions of their own: a regular expression's search counts
+; its work, list.sort calls its comparator, and a collection the instruction
+; made due may call finalizers. The handler then used to work out what was
+; left of the time slice and go on interpreting, into the machine code again,
+; inside the step: each pass of a loop went deeper into the C stack, until it
+; ran out. A long slice makes that certain, on any system.
+; Each loop here makes 100,000 passes of one kind.
+; option: --jit all
+; option: --slice 100000000
+; expect-stdout: regex 100000
+; expect-stdout: sort 100000 1 2 3
+; expect-stdout: finalizers 20000
+; expect-stdout: nested 20000
+.include "std/test.inc"
+.include "std/io.inc"
+
+.struct Thing
+    n: i64
+.ends
+
+done:   .i64 0
+
+.func by_value(i64 a, i64 b) -> i64
+    sub I2, a, b
+    ret I2
+.endf
+
+; A comparator that sorts, and searches, itself.
+.func by_sorting(i64 a, i64 b) -> i64
+    lnew R0, 2
+    lpush R0, b, a
+    closure by_value -> (R1)
+    ncall "list.sort" (R0, R1) -> ()
+    mov I2, R0[0]
+    seq I3, I2, a
+    sub I2, a, b
+    ret I2
+.endf
+
+.func ended(ref t)
+    add @done, 1
+    ret
+.endf
+
+.func main
+    ncall "regex.compile" ("^[a-z]+$", "") -> (R8)
+    mov I0, 0
+    mov I2, 0
+1:  ncall "regex.test" (R8, "hello") -> (I1)
+    add I2, I1
+    inc I0
+    blt I0, 100000, 1b
+    PRINT_S "regex "
+    PRINTLN_I I2
+
+    closure by_value -> (R2)
+    mov I0, 0
+2:  lnew R1, 4
+    lpush R1, 3, 1, 2
+    ncall "list.sort" (R1, R2) -> ()
+    inc I0
+    blt I0, 100000, 2b
+    PRINT_S "sort "
+    PRINT_I I0
+    mov I3, 0
+3:  mov I4, R1[I3]
+    PRINT_S " "
+    PRINT_I I4
+    inc I3
+    blt I3, 3, 3b
+    NL
+
+    closure ended -> (R3)
+    mov I0, 0
+4:  new R4, Thing
+    ncall "gc.finalize" (R4, R3) -> ()
+    mov R4, null
+    ncall "gc.collect" ()
+    nop
+    inc I0
+    blt I0, 20000, 4b
+    PRINT_S "finalizers "
+    mov I5, @done
+    PRINTLN_I I5
+
+    closure by_sorting -> (R5)
+    mov I0, 0
+5:  lnew R1, 4
+    lpush R1, 3, 1, 2
+    ncall "list.sort" (R1, R5) -> ()
+    mov I4, R1[2]
+    ASSERT_EQ I4, 3
+    inc I0
+    blt I0, 20000, 5b
+    PRINT_S "nested "
+    PRINTLN_I I0
+    ret 0
+.endf

@@ -364,6 +364,18 @@ static inline void st_le(uint8_t *m, uint64_t v, int n) {
     for (int i = 0; i < n; i++) m[i] = (uint8_t)(v >> (8 * i));
 }
 
+static inline uint64_t f64_bits(double f) {
+    uint64_t v;
+    memcpy(&v, &f, 8);
+    return v;
+}
+static inline double raw_f64(const uint8_t *m) {
+    uint64_t v = ld_le(m, 8);
+    double f;
+    memcpy(&f, &v, 8);
+    return f;
+}
+
 /* True if [off, off+width) overlaps a word tagged as a reference. */
 static bool overlaps_ref(const Loc *L, int width) {
     if (!L->seg->tags) return false;
@@ -1000,7 +1012,23 @@ static MLWS_COLD void co_exec(Ctx *c, const Insn *in) {
 #define QFARITH_OPS(X) X(ADD, +) X(SUB, -) X(MUL, *) X(DIV, /)
 #define QBRANCH_OPS(X) X(BEQ, ==) X(BNE, !=) X(BLT, <) X(BLE, <=) X(BGT, >) X(BGE, >=)
 #define QSET_OPS(X) X(SEQ, ==) X(SNE, !=) X(SLT, <) X(SLE, <=) X(SGT, >) X(SGE, >=)
-#define QFUNARY_OPS(X) X(SQRT, sqrt) X(NEG, -) X(ABS, fabs)
+#define QFUNARY_OPS(X) X(SQRT, sqrt) X(NEG, -) X(ABS, fabs) X(FLOOR, floor) X(CEIL, ceil) X(ROUND, round) X(TRUNC, trunc)
+/* of a 64-bit integer (as arith_unop) */
+#define QIUNARY_OPS(X)                                                        \
+    X(NEG, (int64_t)(0 - (uint64_t)a)) X(ABS, a < 0 ? (int64_t)(0 - (uint64_t)a) : a) X(NOT, ~a) \
+    X(POPCNT, arith_popcount64((uint64_t)a)) X(CLZ, arith_clz64((uint64_t)a)) X(CTZ, arith_ctz64((uint64_t)a))
+#define QMINMAX_OPS(X) X(MIN, <) X(MAX, >)
+#define QDIVREM_OPS(X) X(DIV, /) X(REM, %)
+/* raw memory's loads: the type, its bank, and the value from the bytes at m */
+#define QLOAD_OPS(X)                                                          \
+    X(U8, QI, *m) X(I32, QI, (int32_t)(uint32_t)ld_le(m, 4)) X(I64, QI, (int64_t)ld_le(m, 8)) \
+    X(F64, QF, raw_f64(m)) X(P, QP, ld_le(m, 8))
+/* and stores: the width in bytes, and the value's bits (by width alone for an integer) */
+#define QSTORE_OPS(X) X(1, 1, (uint64_t)QI[in->r[1]]) X(4, 4, (uint64_t)QI[in->r[1]]) X(8, 8, (uint64_t)QI[in->r[1]]) \
+    X(F64, 8, f64_bits(QF[in->r[1]])) X(P, 8, QP[in->r[1]])
+#define QSTOREK_OPS(X) X(1) X(4) X(8)
+/* sel's banks: the register file, and the member of a Word */
+#define QSEL_OPS(X) X(I, QI, i) X(F, QF, f) X(R, QR, r)
 /* unsigned 64-bit orderings (equality is the signed forms') */
 #define QUBRANCH_OPS(X) X(BLT, <) X(BLE, <=) X(BGT, >) X(BGE, >=)
 /* 64-bit shifts, by a count taken modulo 64 (shiftop) */
@@ -1109,6 +1137,45 @@ enum {
     /* Map mutators/queries and raw indexed byte memory (P{I}, .u8). */
     Q_MNEW, Q_MSET, Q_MHAS,
     Q_LDMB_U8, Q_STMB_U8, Q_STMBK_U8, Q_BZ_MB_U8, Q_BNZ_MB_U8,
+    /* M131: what still ran on the general path. i64 min, max, division by a
+     * register, one-operand arithmetic and compares into a register; i32
+     * arithmetic and branches (W: the register's low 32 bits, as an i32);
+     * cvt.i64.f64; fma; sel of registers and constants (R, K); strcmp of two
+     * strings; lpop of a value of the register's own type; and typed loads
+     * and stores of raw memory at [P+d] and (X) [P+I*s+d], of a register or
+     * a constant (K, its word in ops[1].kw). */
+#define X(N, o) Q_##N##_III, Q_##N##_IIK, Q_##N##_II, Q_##N##_IK,
+    QMINMAX_OPS(X)
+#undef X
+#define X(N, o) Q_##N##_III, Q_##N##_II,
+    QDIVREM_OPS(X)
+#undef X
+#define X(N, e) Q_I##N##_I, Q_I##N##_II,
+    QIUNARY_OPS(X)
+#undef X
+#define X(N, o) Q_##N##_III, Q_##N##_IIK,
+    QSET_OPS(X)
+#undef X
+#define X(N, o) Q_W##N##_III, Q_W##N##_IIK, Q_W##N##_II, Q_W##N##_IK,
+    QARITH_OPS(X)
+#undef X
+#define X(N, o) Q_##N##_WW, Q_##N##_WK,
+    QBRANCH_OPS(X)
+#undef X
+    Q_CVT_IF, Q_FMA_FFFF,
+#define X(B, bank, w) Q_SEL_##B##_RR, Q_SEL_##B##_RK, Q_SEL_##B##_KR, Q_SEL_##B##_KK,
+    QSEL_OPS(X)
+#undef X
+    Q_STRCMP, Q_LPOP_I, Q_LPOP_F, Q_LPOP_R,
+#define X(T, bank, e) Q_LDM_##T, Q_LDMX_##T,
+    QLOAD_OPS(X)
+#undef X
+#define X(T, w, e) Q_STM_##T, Q_STMX_##T,
+    QSTORE_OPS(X)
+#undef X
+#define X(W) Q_STMK_##W, Q_STMXK_##W,
+    QSTOREK_OPS(X)
+#undef X
     Q_JIT, Q_JITC,
     Q__COUNT
 };
@@ -1392,6 +1459,54 @@ static void quicken_slot(Insn *in, MlwsType t) {
     in->r[load ? 1 : 0] = (uint8_t)REG_IDX(slot->reg);
 }
 
+/* A sel's value, k of ops: a register of t's bank, or a constant (its word in kw). */
+static bool quicken_sel_value(Operand *o, MlwsType t, bool *k) {
+    Word w = {0};
+    *k = o->mode != OM_REG;
+    if (!*k) return REG_BANK(o->reg) == (int)type_bank(t);
+    if (!const_word(o, t, &w)) return false;
+    memcpy(&o->kw, &w, 8);
+    return true;
+}
+
+/* mov of a register or a constant to or from raw memory: P[..], P{..} or
+ * [P] (Q_LDM_I64 and the others). Whether P points into raw memory is seen at
+ * run time. */
+static void quicken_raw(Insn *in, MlwsType t) {
+    Operand *o = in->ops;
+    bool load = o[0].mode == OM_REG;
+    Operand *m = load ? &o[1] : &o[0], *v = load ? &o[0] : &o[1];
+    bool idx = m->mode == OM_IDX || m->mode == OM_IDXB;
+    if (!idx && m->mode != OM_IND && m->mode != OM_DISP && m->mode != OM_DISPB) return;
+    if (REG_BANK(m->reg) != BANK_P || (idx && (REG_BANK(m->ireg) != BANK_I || m->bscale < 0 || m->bscale > INT32_MAX)))
+        return;
+    int form; /* the form's place in its list */
+    if (v->mode == OM_REG) {
+        if (REG_BANK(v->reg) != (int)type_bank(t)) return;
+        if (load) {
+            form = t == T_U8 ? Q_LDM_U8 : t == T_I32 ? Q_LDM_I32 : t == T_I64 || t == T_U64 ? Q_LDM_I64
+                 : t == T_F64 ? Q_LDM_F64 : t == T_P ? Q_LDM_P : -1;
+        } else {
+            form = t == T_F64 ? Q_STM_F64 : t == T_P ? Q_STM_P : !type_is_int(t) || t == T_B ? -1
+                 : type_size(t) == 1 ? Q_STM_1 : type_size(t) == 4 ? Q_STM_4 : type_size(t) == 8 ? Q_STM_8 : -1;
+        }
+        in->r[load ? 0 : 1] = (uint8_t)REG_IDX(v->reg);
+    } else {
+        uint64_t bits;
+        if (v->mode == OM_IMM && type_is_int(t) && t != T_B) bits = (uint64_t)canon_int(t, v->imm);
+        else if (v->mode == OM_IMM && t == T_P && v->imm == 0) bits = 0;
+        else if (t == T_F64 && (v->mode == OM_FIMM || v->mode == OM_IMM)) bits = f64_bits(v->f);
+        else return;
+        form = type_size(t) == 1 ? Q_STMK_1 : type_size(t) == 4 ? Q_STMK_4 : type_size(t) == 8 ? Q_STMK_8 : -1;
+        if (form >= 0) v->kw = bits;
+    }
+    if (form < 0) return;
+    in->xop = (uint16_t)(form + idx);
+    in->r[load ? 1 : 0] = (uint8_t)REG_IDX(m->reg);
+    if (idx) in->r[2] = (uint8_t)REG_IDX(m->ireg), in->target = (uint32_t)m->bscale;
+    in->k.i = m->mode == OM_IND ? 0 : m->bdisp;
+}
+
 void interp_quicken(Insn *in) {
     Operand *o = in->ops;
     int n = in->nops;
@@ -1446,6 +1561,10 @@ void interp_quicken(Insn *in) {
         else if (i64 && n == 3 && IREG(0) && IREG(1) && KINT(2)) in->xop = Q_##N##_IIK; \
         else if (i64 && n == 2 && IREG(0) && IREG(1)) in->xop = Q_##N##_II;   \
         else if (i64 && n == 2 && IREG(0) && KINT(1)) in->xop = Q_##N##_IK;   \
+        else if (t == T_I32 && n == 3 && IREG(0) && IREG(1) && IREG(2)) in->xop = Q_W##N##_III; \
+        else if (t == T_I32 && n == 3 && IREG(0) && IREG(1) && KINT(2)) in->xop = Q_W##N##_IIK; \
+        else if (t == T_I32 && n == 2 && IREG(0) && IREG(1)) in->xop = Q_W##N##_II; \
+        else if (t == T_I32 && n == 2 && IREG(0) && KINT(1)) in->xop = Q_W##N##_IK; \
         else goto float_arith;                                                 \
         break;
         QARITH_OPS(X)
@@ -1453,11 +1572,53 @@ void interp_quicken(Insn *in) {
     case OP_DIV:
         if (t == T_I64 && n == 3 && IREG(0) && IREG(1) && KINT(2) && o[2].imm != 0 && o[2].imm != -1) in->xop = Q_DIV_IIK;
         else if (t == T_I64 && n == 2 && IREG(0) && KINT(1) && o[1].imm != 0 && o[1].imm != -1) in->xop = Q_DIV_IK;
+        else if (t == T_I64 && n == 3 && IREG(0) && IREG(1) && IREG(2)) in->xop = Q_DIV_III;
+        else if (t == T_I64 && n == 2 && IREG(0) && IREG(1)) in->xop = Q_DIV_II;
         else goto float_arith;
         break;
     case OP_REM:
         if (t == T_I64 && n == 3 && IREG(0) && IREG(1) && KINT(2) && o[2].imm != 0 && o[2].imm != -1) in->xop = Q_REM_IIK;
         else if (t == T_I64 && n == 2 && IREG(0) && KINT(1) && o[1].imm != 0 && o[1].imm != -1) in->xop = Q_REM_IK;
+        else if (t == T_I64 && n == 3 && IREG(0) && IREG(1) && IREG(2)) in->xop = Q_REM_III;
+        else if (t == T_I64 && n == 2 && IREG(0) && IREG(1)) in->xop = Q_REM_II;
+        break;
+#define X(N, op_)                                                              \
+    case OP_##N:                                                               \
+        if (t == T_I64 && n == 3 && IREG(0) && IREG(1) && IREG(2)) in->xop = Q_##N##_III; \
+        else if (t == T_I64 && n == 3 && IREG(0) && IREG(1) && KINT(2)) in->xop = Q_##N##_IIK; \
+        else if (t == T_I64 && n == 2 && IREG(0) && IREG(1)) in->xop = Q_##N##_II; \
+        else if (t == T_I64 && n == 2 && IREG(0) && KINT(1)) in->xop = Q_##N##_IK; \
+        break;
+        QMINMAX_OPS(X)
+#undef X
+    case OP_NOT: case OP_POPCNT: case OP_CLZ: case OP_CTZ:
+        if (!i64 || !IREG(0) || (n == 2 && !IREG(1))) break;
+        in->xop = (uint16_t)((in->op == OP_NOT ? Q_INOT_I : in->op == OP_POPCNT ? Q_IPOPCNT_I : in->op == OP_CLZ ? Q_ICLZ_I
+                                                                                             : Q_ICTZ_I) + (n == 2));
+        break;
+    case OP_FMA:
+        if (t == T_F64 && n == 4 && FREG(0) && FREG(1) && FREG(2) && FREG(3)) {
+            in->xop = Q_FMA_FFFF;
+            in->target = (uint32_t)REG_IDX(o[3].reg);
+        }
+        break;
+    case OP_SEL: {
+        bool ka, kb;
+        int q = t == T_F64 ? Q_SEL_F_RR : t == T_R ? Q_SEL_R_RR : Q_SEL_I_RR;
+        if (n == 4 && (i64 || t == T_F64 || t == T_R) && o[0].mode == OM_REG && REG_BANK(o[0].reg) == (int)type_bank(t) &&
+            IREG(1) && quicken_sel_value(&o[2], t, &ka) && quicken_sel_value(&o[3], t, &kb)) {
+            in->xop = (uint16_t)(q + 2 * ka + kb);
+            in->target = (uint32_t)REG_IDX(o[3].reg);
+        }
+        break;
+    }
+    case OP_STRCMP:
+        if (n == 3 && IREG(0) && RREG(1) && RREG(2)) in->xop = Q_STRCMP;
+        break;
+    case OP_LPOP:
+        if (n == 2 && RREG(1) && o[0].mode == OM_REG && REG_BANK(o[0].reg) < BANK_P &&
+            (t == T_NONE || t == reg_natural_type(o[0].reg)))
+            in->xop = (uint16_t)(Q_LPOP_I + (REG_BANK(o[0].reg) == BANK_F ? 1 : REG_BANK(o[0].reg) == BANK_R ? 2 : 0));
         break;
 #define X(N, e)                                                                \
     case OP_##N:                                                               \
@@ -1572,6 +1733,7 @@ void interp_quicken(Insn *in) {
         break;
     case OP_CVT:
         if (n == 2 && t == T_F64 && in->type2 == T_I64 && FREG(0) && IREG(1)) in->xop = Q_CVT_FI;
+        else if (n == 2 && t == T_I64 && in->type2 == T_F64 && IREG(0) && FREG(1)) in->xop = Q_CVT_IF;
         break;
     case OP_BITCAST: /* the 64 bits as they are; of a literal, a mov of its bits (set below) */
         if (n == 2 && t == T_F64 && (in->type2 == T_I64 || in->type2 == T_U64) && FREG(0)) {
@@ -1636,6 +1798,8 @@ void interp_quicken(Insn *in) {
             else if (IREG(0) && KINT(1)) in->xop = Q_##N##_IK;                  \
         } else if (t == T_U64 && IREG(0) && (IREG(1) || KINT(1))) {           \
             in->xop = (uint16_t)(quicken_ubranch(in->op) + !IREG(1));         \
+        } else if (t == T_I32 && IREG(0) && (IREG(1) || KINT(1))) {           \
+            in->xop = IREG(1) ? Q_##N##_WW : Q_##N##_WK;                       \
         } else if (t == T_F64 && FREG(0)) {                                   \
             if (FREG(1)) in->xop = Q_##N##_FFL;                                 \
             else if (KFLT(1)) in->xop = Q_##N##_FKL;                            \
@@ -1662,7 +1826,10 @@ void interp_quicken(Insn *in) {
 #undef X
 #define X(N, op_)                                                              \
     case OP_##N:                                                               \
-        if (n == 3 && t == T_F64 && IREG(0) && FREG(1) && FREG(2)) in->xop = Q_##N##_FF; \
+        if (n == 3 && IREG(0) && IREG(1) && (IREG(2) || KINT(2)) &&            \
+            (t == T_I64 || (t == T_U64 && (in->op == OP_SEQ || in->op == OP_SNE)))) \
+            in->xop = IREG(2) ? Q_##N##_III : Q_##N##_IIK;                     \
+        else if (n == 3 && t == T_F64 && IREG(0) && FREG(1) && FREG(2)) in->xop = Q_##N##_FF; \
         else if (n == 3 && t == T_F64 && IREG(0) && FREG(1) && KFLT(2)) in->xop = Q_##N##_FK; \
         else if (n == 3 && t == T_R && IREG(0) && RREG(1) && (in->op == OP_SEQ || in->op == OP_SNE)) { \
             int eq = in->op == OP_SEQ;                                         \
@@ -1704,6 +1871,8 @@ void interp_quicken(Insn *in) {
     case OP_##N:                                                               \
         if (t == T_F64 && n == 1 && FREG(0)) in->xop = Q_##N##_F;              \
         else if (t == T_F64 && n == 2 && FREG(0) && FREG(1)) in->xop = Q_##N##_FF; \
+        else if (in->op == OP_NEG && i64 && IREG(0) && (n == 1 || IREG(1))) in->xop = (uint16_t)(Q_INEG_I + (n == 2)); \
+        else if (in->op == OP_ABS && t == T_I64 && IREG(0) && (n == 1 || IREG(1))) in->xop = (uint16_t)(Q_IABS_I + (n == 2)); \
         break;
         QFUNARY_OPS(X)
 #undef X
@@ -1819,6 +1988,7 @@ void interp_quicken(Insn *in) {
         }
     /* after the compact copy, which would take the constant for k */
     if (in->xop == OP_MOV && n == 2 && t != T_P && wide_type(t)) quicken_store_const(in, t);
+    if (in->xop == OP_MOV && n == 2) quicken_raw(in, t);
     if (in->op == OP_BITCAST && (in->xop == Q_MOV_FK || in->xop == Q_MOV_IK)) { /* a literal's bits */
         Word v = {0};
         if (o[1].mode == OM_IMM) v.i = o[1].imm;
@@ -1980,6 +2150,12 @@ static inline const uint8_t *qtext(const Obj *ob, uint32_t *n) { /* a string's o
 }
 static inline const Obj *qpart(const Word *R, const Operand *o) {
     return o->mode == OM_REG ? R[REG_IDX(o->reg)].r : (const Obj *)o->rv.ptr;
+}
+/* strcmp of two strings: -1, 0 or 1 */
+static inline int q_strcmp(const Obj *x, const Obj *y) {
+    const ObjString *a = (const ObjString *)x, *b = (const ObjString *)y;
+    int r = memcmp(a->data, b->data, a->len < b->len ? a->len : b->len);
+    return r ? (r < 0 ? -1 : 1) : (a->len > b->len) - (a->len < b->len);
 }
 static MLWS_NOINLINE Obj *q_strcat(Process *p, const Insn *in, Word *R) {
     uint64_t total = 0;
@@ -2327,9 +2503,10 @@ static QCC QNOSP int h_generic(QPARAMS) {
     if (p->insns != c->ibase - left) {
         uint64_t used = p->insns - c->insns0;
         uint32_t rest = used < c->budget ? c->budget - (uint32_t)used : 0;
-        if (c->hooked) c->hleft = rest, left = 0;
+        if (c->stepping) left = 0; /* one instruction for the machine code (jit_step), which works out the rest */
+        else if (c->hooked) c->hleft = rest, left = 0;
         else left = rest;
-        c->ibase = c->insns0 + c->budget - c->hleft;
+        c->ibase = p->insns + left; /* (past the budget, if the native used more: all of it counts) */
     }
     QSETFRAME();
     const Insn *nx = QCODE + QFRAME->pc;
@@ -2557,6 +2734,7 @@ static MLWS_NOINLINE int run_loop(Process *p, uint32_t budget) {
         {
             uint64_t used = p->insns - insns0;
             left = used < budget ? budget - (uint32_t)used : 0;
+            if (used > budget) insns0 = p->insns - budget; /* past the budget: all of it counts */
         }
         RELOAD(); /* the instruction may have branched, called, returned or thrown */
     }

@@ -1,0 +1,58 @@
+; (Run by check_tools.sh with --profile: no instruction of `forms` may be on
+; the general path.)
+.func forms(i64 a, i64 b, f64 u, f64 v, ref s, ref l, ptr p)
+    mov I9, 100
+1:  min I2, a, b
+    max I2, 5
+    div I3, a, b
+    rem I3, b
+    neg I4, a
+    abs I4
+    not I4
+    popcnt I5, a
+    clz I5, a
+    ctz I5
+    slt I6, a, b
+    sge I6, a, 3
+    add.i32 I7, a, b
+    mul.i32 I7, 3
+    xor.i32 I7, a
+    sub.i32 I7, a, 1
+    blt.i32 I7, a, 2f
+2:  bge.i32 I7, 5, 3f
+3:  sel I8, a, 1, 0
+    sel I8, a, b, I2
+    sel.f64 F2, a, u, 0.5
+    sel.r R2, a, s, null
+    floor F2, u
+    ceil F2
+    trunc F2, u
+    round F2, v
+    fma.f64 F3, u, v, F2
+    cvt.i64.f64 I8, u
+    strcmp I8, s, R2
+    lpush l, a, u, s
+    lpop R3, l
+    lpop F4, l
+    lpop I8, l
+    mov.i64 p[1], a
+    mov.i32 p{I9*4}, b
+    mov.u8 p{3}, 7
+    mov.f64 p[I9], 2.5
+    mov.p p[2], p
+    mov.p P1, p[2]
+    mov.i64 I8, P1[1]
+    mov.i32 I8, P1{I9*4+4}
+    mov.u8 I8, P1{3}
+    mov.f64 F4, P1[I9]
+    dec I9
+    bnz I9, 1b
+    ret
+.endf
+
+.func main
+    lnew R0
+    alloc P0, 2048
+    call forms (17, 5, 1.25, 2.5, "text", R0, P0)
+    ret 0
+.endf

@@ -238,6 +238,7 @@ make check-gc                # the same, collecting garbage at every allocation,
 make check-opt               # the same, with every module optimized (--opt all), also under GC stress
 make check-jit               # the same, with every function and block in machine code (--jit all), and hot functions
 make check-tools             # smoke-test the monitor, top, profiler, tracer, .loc, the module cache and the fuzzer
+make check-unit              # what no program can see, tested in C against the VM's functions
 make check-fuzz              # 300 random programs in every mode, against the interpreter (mlwsvm fuzz)
 make bench                   # benchmarks, with output checks (docs/PERFORMANCE.md)
 make check-asan              # test and check-gc, under AddressSanitizer + UBSan, and fuzzed programs

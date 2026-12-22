@@ -24,6 +24,7 @@ enum {
     OBJ_CORO = 11,    /* a coroutine (ObjCoro, in vm/vm.h) */
     OBJ_WEAK = 12,    /* a weak reference, or a gc.finalize record (ObjWeak) */
     OBJ_SHARE = 13,   /* in a message on its way: a hold on a shared string (ObjShare); never reaches a program */
+    OBJ_BLOCK = 14,   /* the same: the message's small objects (gc.c, Chunk) */
 };
 
 #define OBJF_IMMORTAL 0x01
@@ -51,7 +52,8 @@ typedef struct {
     char data[];
 } ObjString;
 
-/* Mutable, growable byte buffer. */
+/* Mutable, growable byte buffer. Its bytes are right after it if it was made
+ * with a small length (bytes_new), or sent; else a buffer (gc_buf_alloc). */
 typedef struct {
     Obj h;
     uint32_t len, cap;
@@ -60,6 +62,8 @@ typedef struct {
 /* Its bytes, never NULL (an empty buffer may have no storage, and memcpy and
  * memcmp take no NULL even for 0 bytes). */
 static inline uint8_t *bytes_data(ObjBytes *b) { return b->data ? b->data : (uint8_t *)""; }
+
+static inline bool bytes_storage_inline(const ObjBytes *b) { return b->data == (const uint8_t *)(b + 1); }
 
 /* Fixed-length array; every element is one Word of type `elem`. */
 typedef struct {
@@ -119,7 +123,8 @@ typedef struct {
     uint8_t live;
 } MapEntry;
 
-/* Insertion-ordered hash map: entries in order, plus an open-addressing index. */
+/* Insertion-ordered hash map: entries in order, plus an open-addressing index,
+ * in one buffer (right after the map itself, in one that was sent). */
 typedef struct {
     Obj h;
     uint32_t count;      /* live entries */
@@ -130,6 +135,8 @@ typedef struct {
     uint32_t index_cap;  /* power of two */
     uint8_t weak;        /* MAP_WEAK_*: what does not keep its entry alive (gc.c) */
 } ObjMap;
+
+static inline bool map_storage_inline(const ObjMap *m) { return m->entries == (const MapEntry *)(m + 1); }
 
 #define MAP_WEAK_KEYS 1
 #define MAP_WEAK_VALUES 2

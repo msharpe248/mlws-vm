@@ -221,7 +221,9 @@ depth, stack peak, raw-memory allocations and anything leaked, heap peak and fin
 size, objects allocated and collected, GC count and time, the memory the
 small objects' chunks take and how much of it the last collection found in
 use (DESIGN.md §11), processes spawned,
-the most alive at once, time slices, and instructions across all processes.
+the most alive at once, time slices, how many of those went straight on into the
+next without a visit to the scheduler, the most timers at once, and instructions
+across all processes.
 
 ## Profiler: `--profile`
 
@@ -1016,6 +1018,9 @@ failed. It takes about an hour. Run it on every platform a release supports.
 
 * `make test` runs the debugger tests in `tests/tools/*.masm`, which use
   `debug-script`.
+* `make check-unit` tests in C, against the VM's own functions, what no program
+  can see (`tests/unit/unit.c`): that each lock is alone on its cache line, for
+  one. `make check-tools` runs it too.
 * `make check-tools` smoke-tests what an in-process test can't reach: the profiler
   and flame output, the tracer, bundles run from an empty directory, whole sessions
   of `mlwsvm dap`, two VMs talking through `std.node`, and the monitor, by querying

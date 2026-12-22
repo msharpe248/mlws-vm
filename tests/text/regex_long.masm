@@ -1,0 +1,110 @@
+; Regular expressions on long texts, where a search goes through the DFA
+; (src/core/regex.c), and what it costs:
+;   * matches, groups and assertions far into a text, across characters of
+;     several bytes and bytes that are not UTF-8, and in a span too long for
+;     the backtracker;
+;   * a pattern with more states than are kept ((a|b)*a(a|b){15}c);
+;   * looking for what is not there costs a process few of its instructions:
+;     the bytes no match can start with are skipped (a search of 100,000 bytes
+;     used to count 50,000 instructions, and the quota here is 20,000);
+;   * a search that does have work to do is still stopped by the quota;
+;   * regex.test leaves nothing on the heap.
+; The engines are compared with one another in tests/unit/unit.c.
+.include "std/test.inc"
+
+.const INSNS = 3
+
+.macro FIND re, text, from, start, end
+    ncall "regex.compile" (\re, "") -> (R20)
+    ncall "regex.find" (R20, \text, \from) -> (R21)
+    mov I30, R21[0]
+    ASSERT_EQ I30, \start
+    mov I30, R21[1]
+    ASSERT_EQ I30, \end
+.endm
+
+.macro GROUP n, want                   ; of the last FIND's pattern and text (R22)
+    ncall "regex.groups" (R20, R22, 0) -> (R23)
+    mov R24, R23[\n]
+    strcmp I31, R24, \want
+    ASSERT_EQ I31, 0
+.endm
+
+.func scans(ref text)                  ; ten searches for what is not there
+    quota INSNS, 20000
+    ncall "regex.compile" ("needle", "") -> (R8)
+    ncall "regex.compile" ("[0-9]+-[0-9]+", "") -> (R9)
+    mov I0, 0
+1:  ncall "regex.test" (R8, text) -> (I1)
+    ASSERT_EQ I1, 0
+    ncall "regex.test" (R9, text) -> (I1)
+    ASSERT_EQ I1, 0
+    inc I0
+    blt I0, 5, 1b
+    ret
+.endf
+
+.func works(ref text)                  ; every byte in a match that never ends well
+    quota INSNS, 20000
+    ncall "regex.compile" ("(a|b| )*x", "") -> (R8)
+    mov I0, 0
+1:  ncall "regex.test" (R8, text) -> (I1)
+    inc I0
+    blt I0, 100, 1b
+    ret
+.endf
+
+.func main
+    ncall "text.repeat" ("ab ba ", 20000) -> (R0) ; 120,000 bytes
+    strcat R1, R0, "the end: café-42!"
+    FIND "end", R1, 0, 120004, 120007
+    FIND "\\bcaf\\w\\b", R1, 0, 120009, 120014
+    FIND "[a-z]+: (caf.)-(\\d+)", R1, 0, 120004, 120017
+    mov R22, R1
+    GROUP 1, "café"
+    GROUP 2, "42"
+    FIND "!$", R1, 0, 120017, 120018
+    FIND "^ab", R1, 0, 0, 2
+    ncall "regex.compile" ("^ba", "") -> (R20)
+    ncall "regex.test" (R20, R1) -> (I0)
+    ASSERT_EQ I0, 0
+    ; the whole text is the match, and its groups
+    FIND "(.*) (the .*)", R1, 0, 0, 120018
+    GROUP 2, "the end: café-42!"
+    ; more states than are kept
+    strcat R2, R0, "ababababababababc"
+    FIND "([ab]| )*a([ab]| ){15}c", R2, 0, 0, 120017
+    ; from inside a character, whose bytes are then not one
+    FIND "\\w", "éa", 1, 2, 3
+    ; every match
+    ncall "regex.compile" ("b (b)", "") -> (R20)
+    ncall "regex.find_all" (R20, R1) -> (R21)
+    len I0, R21
+    ASSERT_EQ I0, 20000
+    ncall "regex.replace" (R20, R1, "<$1>", -1) -> (R22, I0)
+    ASSERT_EQ I0, 20000
+    len I0, R22
+    ASSERT_EQ I0, 120018               ; "b b" is as long as "<b>", and é is 2 bytes
+    ncall "regex.split" (R20, R1) -> (R21)
+    len I0, R21
+    ASSERT_EQ I0, 20001
+
+    spawnm scans (R0) -> (I5)
+    recv R3
+    ASSERT_FALSE R3->Down.code, r
+    spawnm works (R0) -> (I5)
+    recv R3
+    strcmp I0, R3->Down.code, "E_QUOTA"
+    ASSERT_EQ I0, 0
+
+    ncall "regex.compile" ("a+b", "") -> (R20)
+    ncall "regex.test" (R20, R0) -> (I0) ; (what it keeps for the next is made now)
+    ncall "gc.heap_bytes" () -> (I1)
+    mov I2, 0
+1:  ncall "regex.test" (R20, "aaab") -> (I0)
+    inc I2
+    blt I2, 100, 1b
+    ncall "gc.heap_bytes" () -> (I3)
+    ASSERT_LE I3, I1
+    ret 0
+.endf

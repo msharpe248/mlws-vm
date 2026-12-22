@@ -1,0 +1,111 @@
+; Objects of 256 bytes to 2 KiB come from the collector's chunks too
+; (src/heap/gc.c), from a hole of their own when the one small objects go into
+; is too short. Here arrays of 28 to 256 elements (one size is just too large
+; for the chunks), strings of those lengths, and lists, maps and byte buffers
+; that grow through them are kept, one in every few, among garbage of the same
+; sizes, through many collections. Every new array must be zeroed, whatever
+; was there before, and everything kept must be as it was left.
+; make check-gc runs it with a collection at every allocation, which fills the
+; free lines and buffers with garbage, and with MLWSVM_GC_VERIFY=1.
+.include "std/test.inc"
+
+.func zeroed(ref a)
+    len I1, a
+    mov I2, 0
+1:  mov I3, a[I2]
+    ASSERT_EQ I3, 0
+    add I2, 9
+    blt I2, I1, 1b
+    ASSERT_EQ a[-1 + 28], 0
+    ret
+.endf
+
+; What step n makes: a list of an array, a string, a list, a map and a buffer.
+.func make(i64 n) -> ref
+    lnew R0, 5
+    rem I1, n, 229
+    add I1, 28
+    anew.i64 R1, I1
+    call zeroed (R1)
+    sub I2, I1, 1
+    mov R1[0], n
+    mov R1[I2], n
+    lpush R0, R1
+    mul I2, I1, 8
+    ncall "text.repeat" ("s", I2) -> (R2)
+    lpush R0, R2
+    lnew R3
+    mnew R4
+    bufnew R5, 0
+    lpush R0, R3, R4, R5
+    rem I1, n, 130                     ; how far they grow
+    mov I2, 0
+1:  bge I2, I1, 2f
+    lpush R3, I2
+    mset R4, I2, n
+    bufcat R5, "0123456789"
+    inc I2
+    jmp 1b
+2:  ret R0
+.endf
+
+.func check(ref m, i64 n)
+    rem I1, n, 229
+    add I1, 28
+    mov R1, m[0]
+    len I2, R1
+    ASSERT_EQ I2, I1
+    sub I2, 1
+    ASSERT_EQ R1[0], n
+    ASSERT_EQ R1[I2], n
+    mov R2, m[1]
+    len I2, R2
+    mul I3, I1, 8
+    ASSERT_EQ I2, I3
+    sub I2, 1
+    ASSERT_EQ R2[I2], 's'
+    rem I1, n, 130
+    mov R3, m[2]
+    mov R4, m[3]
+    mov R5, m[4]
+    len I2, R3
+    ASSERT_EQ I2, I1
+    len I2, R4
+    ASSERT_EQ I2, I1
+    len I2, R5
+    mul I3, I1, 10
+    ASSERT_EQ I2, I3
+    mov I2, 0
+1:  bge I2, I1, 2f
+    ASSERT_EQ R3[I2], I2
+    mget I4, R4, I2
+    ASSERT_EQ I4, n
+    mul I5, I2, 10
+    add I5, 7
+    ASSERT_EQ R5[I5], '7'
+    inc I2
+    jmp 1b
+2:  ret
+.endf
+
+.func main
+    lnew R0
+    mov I0, 0
+1:  call make (I0) -> (R1)
+    rem I1, I0, 5
+    bnz I1, 2f
+    lpush R0, R1
+2:  inc I0
+    blt I0, 400, 1b
+    ncall "gc.collect" ()
+    nop
+    mov I0, 0
+3:  mov R1, R0[I0]
+    mul I1, I0, 5
+    call check (R1, I1)
+    inc I0
+    blt I0, 80, 3b
+    ncall "gc.collections" () -> (I6)
+    ASSERT_GT I6, 5
+    ret 0
+.endf

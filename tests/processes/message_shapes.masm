@@ -1,0 +1,164 @@
+; Messages of every shape arrive as they were sent. A message's small objects
+; are copied into one block of memory, which the receiver's heap takes over
+; (src/heap/copy.c), so here a receiver keeps some of each message, drops the
+; rest, collects, and then changes and grows what it kept: a list, a map and a
+; byte buffer all outgrow the block. Sharing and cycles are kept (an object
+; reached twice arrives once), a map is found by its keys, those hashed by
+; their address too, and a send that fails on its last element (a pointer)
+; leaves nothing behind. make check-gc runs it with a collection at every
+; allocation, and make check-asan with every object apart.
+.include "std/test.inc"
+
+.struct Node
+    name: ref
+    next: ref
+    count: i64
+.ends
+
+.func add3(i64 x) -> i64
+    mov I1, UP[0]
+    add I1, x
+    ret I1
+.endf
+
+; What is sent: a list of one of each, made for step n.
+.func make(i64 n) -> ref
+    lnew R0
+    tostr R1, n
+    strcat R1, "name-", R1
+    lpush R0, R1                       ; [0] a string
+    new R2, Node
+    mov R2->Node.name, R1              ; the same string
+    mov R2->Node.next, R2              ; itself
+    mov R2->Node.count, n
+    lpush R0, R2                       ; [1] a struct in a cycle
+    mnew R3
+    mset R3, "n", n
+    mset R3, R2, "by address"
+    mset R3, R1, R0                    ; the list itself
+    mset R3, "gone", 1
+    mdel R3, "gone"
+    lpush R0, R3                       ; [2] a map
+    anew.f64 R4, 40
+    cvt F0, n
+    mov R4[39], F0
+    lpush R0, R4                       ; [3] an array
+    bufnew R5, 3
+    lpush R0, R5                       ; [4] a byte buffer
+    closure add3 (n) -> (R6)
+    lpush R0, R6                       ; [5] a closure
+    mov R7, 1000000007n
+    lpush R0, R7                       ; [6] a BigInt
+    anew.ref R8, 300                     ; [7] too large for the block, and holds what is in it
+    mov R8[299], R2
+    lpush R0, R8
+    lpush R0, null                     ; [8]
+    ret R0
+.endf
+
+.func check(ref m, i64 n)
+    mov R1, m[0]
+    tostr R2, n
+    strcat R2, "name-", R2
+    strcmp I1, R1, R2
+    ASSERT_EQ I1, 0
+    mov R3, m[1]
+    mov R4, R3->Node.name
+    ASSERT_EQ R4, R1                   ; one string, twice
+    mov R4, R3->Node.next
+    ASSERT_EQ R4, R3
+    ASSERT_EQ R3->Node.count, n
+    mov R5, m[2]
+    mget I2, R5, "n"
+    ASSERT_EQ I2, n
+    mget R4, R5, R3                    ; the key is the copy of the struct
+    strcmp I1, R4, "by address"
+    ASSERT_EQ I1, 0
+    mget R4, R5, R2                    ; (found by an equal string)
+    ASSERT_EQ R4, m
+    mhas I1, R5, "gone"
+    ASSERT_EQ I1, 0
+    mov R6, m[3]
+    mov F0, R6[39]
+    cvt I1, F0
+    ASSERT_EQ I1, n
+    mov R6, m[5]
+    calli R6 (5) -> (I1)
+    add I3, n, 5
+    ASSERT_EQ I1, I3
+    mov R6, m[6]
+    tostr R6, R6
+    strcmp I1, R6, "1000000007"
+    ASSERT_EQ I1, 0
+    mov R6, m[7]
+    len I1, R6
+    ASSERT_EQ I1, 300
+    ASSERT_EQ R6[299], R3
+    ret
+.endf
+
+.func receiver(i64 parent, i64 n)
+    lnew R0                            ; what is kept: every fifth message
+    mov I2, 0
+1:  recv R1
+    call check (R1, I2)
+    rem I3, I2, 5
+    bnz I3, 2f
+    lpush R0, R1
+2:  inc I2
+    blt I2, n, 1b
+    ncall "gc.collect" ()
+    nop
+    mov I2, 0
+3:  mul I4, I2, 5
+    mov R1, R0[I2]
+    call check (R1, I4)
+    mov R2, R1[2]                      ; the map, the buffer and the list grow
+    mov R3, R1[4]
+    mov I5, 0
+4:  mset R2, I5, I5
+    bufcat R3, "xy"
+    lpush R1, I5
+    inc I5
+    blt I5, 40, 4b
+    call check (R1, I4)
+    len I6, R2
+    ASSERT_EQ I6, 43
+    mget I6, R2, 39
+    ASSERT_EQ I6, 39
+    len I6, R3
+    ASSERT_EQ I6, 83
+    len I6, R1
+    ASSERT_EQ I6, 49
+    ASSERT_EQ R1[48], 39
+    inc I2
+    mul I4, I2, 5
+    blt I4, n, 3b
+    send parent, 1
+    ret
+.endf
+
+.func main
+    spawn receiver (PID, 60) -> (I0)
+    mov I1, 0
+1:  call make (I1) -> (R0)
+    send I0, R0
+    call check (R0, I1)                ; the sender's own is as it was
+    ; the same, but for a pointer at its end: nothing is sent
+    alloc P0, 8
+    lpush R0, P0
+.try failed
+    send I0, R0
+.endtry
+    FAIL "a pointer was sent"
+failed:
+    catch R1
+    strcmp I2, R1->Error.code, "E_TYPE"
+    ASSERT_EQ I2, 0
+    free P0
+    inc I1
+    blt I1, 60, 1b
+    recv I2
+    ASSERT_EQ I2, 1
+    ret 0
+.endf

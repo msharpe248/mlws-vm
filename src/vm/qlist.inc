@@ -44,3 +44,35 @@
         QL(Q_BITCAST_FI) QL(Q_BITCAST_IF) QL(Q_TYPEOF) QL(Q_BEQ_EKK) QL(Q_BNE_EKK) QL(Q_TCALL_R)
         QL(Q_MNEW) QL(Q_MSET) QL(Q_MHAS)
         QL(Q_LDMB_U8) QL(Q_STMB_U8) QL(Q_STMBK_U8) QL(Q_BZ_MB_U8) QL(Q_BNZ_MB_U8)
+#define X(N, o) QL(Q_##N##_III) QL(Q_##N##_IIK) QL(Q_##N##_II) QL(Q_##N##_IK)
+        QMINMAX_OPS(X)
+#undef X
+#define X(N, o) QL(Q_##N##_III) QL(Q_##N##_II)
+        QDIVREM_OPS(X)
+#undef X
+#define X(N, e) QL(Q_I##N##_I) QL(Q_I##N##_II)
+        QIUNARY_OPS(X)
+#undef X
+#define X(N, o) QL(Q_##N##_III) QL(Q_##N##_IIK)
+        QSET_OPS(X)
+#undef X
+#define X(N, o) QL(Q_W##N##_III) QL(Q_W##N##_IIK) QL(Q_W##N##_II) QL(Q_W##N##_IK)
+        QARITH_OPS(X)
+#undef X
+#define X(N, o) QL(Q_##N##_WW) QL(Q_##N##_WK)
+        QBRANCH_OPS(X)
+#undef X
+        QL(Q_CVT_IF) QL(Q_FMA_FFFF)
+#define X(B, bank, w) QL(Q_SEL_##B##_RR) QL(Q_SEL_##B##_RK) QL(Q_SEL_##B##_KR) QL(Q_SEL_##B##_KK)
+        QSEL_OPS(X)
+#undef X
+        QL(Q_STRCMP) QL(Q_LPOP_I) QL(Q_LPOP_F) QL(Q_LPOP_R)
+#define X(T, bank, e) QL(Q_LDM_##T) QL(Q_LDMX_##T)
+        QLOAD_OPS(X)
+#undef X
+#define X(T, w, e) QL(Q_STM_##T) QL(Q_STMX_##T)
+        QSTORE_OPS(X)
+#undef X
+#define X(W) QL(Q_STMK_##W) QL(Q_STMXK_##W)
+        QSTOREK_OPS(X)
+#undef X

@@ -125,7 +125,7 @@ what lets the interpreter and the collector run without locks.
 
 | Directory | What |
 |---|---|
-| `src/core/` | Types, the opcode table, the instruction codec, the per-instruction checker, register effects, regular expressions, shared arithmetic, the disassembler, Unicode, versions, SHA-256 |
+| `src/core/` | Types, the opcode table, the instruction codec, the per-instruction checker, register effects, regular expressions, shared arithmetic, the disassembler, Unicode, versions, SHA-256, CRC-32 |
 | `src/asm/` | Lexer, constant expressions, preprocessor, assembler |
 | `src/loader/` | The `.mlwso`, `.mlwsl` and bundle readers and writers |
 | `src/vm/` | Loader and linker, verifier, module cache, processes, coroutines, scheduler, interpreter, the JIT, extensions, options, the run helper |
@@ -835,7 +835,7 @@ and the budget.
 slice (2,000). When it reaches 0, `h_slice` writes the frame's `pc` and the
 process's instruction count back, and returns `SLICE_YIELD`, unless the
 process may simply go on: nothing else is queued on its worker, no timer is
-pending, no process waits on the poller, nothing stops the world, the
+due, no process waits for a descriptor that nobody looks at, nothing stops the world, the
 process has no kill, collection or finalizer pending and is under its
 instruction quota, and the worker is not worker 0 with the monitor to serve (`sched_fast_continue` in
 sched.c). Then it starts the next slice itself, for up to 64 slices in a
@@ -945,7 +945,9 @@ offset goes in the call's `Insn.target` (calls have no label, so it is
 otherwise 0): a return reads it from its frame's `ret_insn`, and 0 means the
 interpreter returns. A stepped instruction calls `jit_step`, which runs its
 handler with no slice left (so the handler stops after it, as at a slice's
-end) and returns the machine code of wherever the frame now is.
+end) and returns the machine code of wherever the frame now is. A native may
+have run or charged instructions of its own (a comparator, a search's steps):
+they come out of the slice, and all count even past its end.
 
 A closure call's quickened plan (`QPlan`, which `Insn.k` points to) has a
 `seen` field: the function the call site called last, written by the
@@ -971,7 +973,7 @@ process has. Grouped by purpose:
 |---|---|---|
 | The running context | `regs`, `rcap`, `rtop` (the register stack); `frames`, `nframes`, `fcap`, `flimit`; `stack` (a `Segment`), `sp`, `fp` | §9.2–9.5 |
 | Memory | `globals[nglobals]` (one segment per module), `old_globals`; `raw` (segments), `rawfree` | §10 |
-| The heap | `heap` (the `malloc` list), `chunks`, the hole being allocated into (`bump`, `bump_lim`, `zero_lim`, `hole_end`), `recycle`, the owner lists, `bchunks`, `buf_free[16]`, `heap_bytes`, `alloc_limit`, `next_gc`, `gc_pending`, `markstack`, `remset`; `handles`, `handle_free` | §11 |
+| The heap | `heap` (the `malloc` list), `chunks`, the hole being allocated into (`bump`, `bump_lim`, `zero_lim`, `hole_end`), the hole for larger objects (`over`), `recycle`, `blocks` (messages' blocks since the last collection), the owner lists, `bchunks`, `buf_free[28]`, `heap_bytes`, `alloc_limit`, `next_gc`, `gc_pending`, `markstack`, `remset`; `handles`, `handle_free` | §11 |
 | Exceptions | `jb` (the slice's jump buffer), `exception`, `err`, `backtrace` | §12 |
 | Messages and scheduling | `lock`; `mbox` (taken messages), `inbox` (delivered, not yet taken), `mcount`; `links`, `monitors`; `wake_at`; kill flags; `quota[6]`; `reply` | §13, §14 |
 | Native calls | `cur_native`, `in_foreign`, `native_req`, `bcall` (a call on the I/O pool), `fdwait`; `cb_base`, `pins` | §15, §17 |
@@ -1196,7 +1198,7 @@ typedef struct Obj {
 | Kind | Layout after the header | Notes |
 |---|---|---|
 | string | `len`, `hash`, bytes, NUL | Immutable. The hash (never 0: FNV-1a under 16 bytes, and for longer strings 8 bytes at a time, mixed with SplitMix64's and MurmurHash3's multipliers, folded to 32 bits) is computed when it is first a map key (0 until then), or when made for a constant, which threads share |
-| bytes | `len`, `cap`, `data *` | Mutable; the buffer grows by doubling |
+| bytes | `len`, `cap`, `data *` | Mutable; the buffer grows by doubling. One made with a length of up to 224 has its bytes inside its own allocation |
 | array | `elem` type, `len`, words | Fixed length; traced if `elem` is `r` |
 | struct | `StructDef *`, fields | The type comes from its module; fields are traced if their declared type is a reference |
 | list | `len`, `cap`, `items *`, `tags *` | Values and their tags in one block (below) |
@@ -1211,7 +1213,8 @@ typedef struct Obj {
 **Lists.** A list's storage is `cap` words followed by `cap` tag bytes. A
 list made with a capacity of up to 24 has its storage inside its own
 allocation, so `lnew R0, 4` is one allocation. Otherwise the storage is a
-buffer, which grows by doubling from 8.
+buffer, which grows by doubling from 8. A list of up to 2 KiB that arrived in a
+message has its storage inside it too, as a map and a byte buffer do.
 
 **Maps** follow the compact design CPython uses:
 
@@ -1245,7 +1248,7 @@ entries: dense, in insertion order        index: power of two, open addressing
 
 Every object is made by `gc_alloc(p, kind, size)`:
 
-* **Up to 256 bytes**, from the process's own chunks, by bumping a pointer.
+* **Up to 2 KiB** (`GC_SMALL_MAX`), from the process's own chunks, by bumping a pointer.
   A chunk is divided into lines of 128 bytes, each with a mark byte, which
   a collection sets when an object on that line survives it (an object may
   span lines). The runs of unmarked lines are the *holes*. The allocator
@@ -1255,13 +1258,21 @@ Every object is made by `gc_alloc(p, kind, size)`:
   64 KiB, so a small process stays small. A hole is zeroed 2 KiB at a time,
   ahead of the allocator, not object by object. There is no lock and no
   `malloc`.
+* **More than 256 bytes** that do not fit the current hole go to a second one
+  (`over_alloc`), which is kept for them, as Immix does with its overflow
+  blocks: passing over small holes to find room for one large object would
+  waste them. The next 16 chunks are looked at for a hole that fits, then a
+  new chunk is made.
 * **Larger objects** come from `malloc`, on the process's `heap` list.
-* **Buffers** an object owns (a list's storage) come from separate buffer
-  chunks, with a free list for each of 16 size classes of 16 bytes, while
-  they are small and the object itself came from a chunk.
+* **Buffers** an object owns (a list's storage, a map's table, a byte buffer's
+  bytes) come from separate buffer chunks while they are of up to 1 KiB and the
+  object itself came from a chunk, with a free list for each size class: 16
+  bytes apart up to 256, then 64 apart.
+* **Messages.** The small objects of a message arrive in one block, which is a
+  chunk of its own, of just their size (§14).
 * **Owners.** An object in the chunks that owns memory besides itself is on
-  an owner list (`OBJF_OWNS`): byte buffers, maps, foreign handles and
-  coroutines from the start, and a list when it first gets a buffer. A
+  an owner list (`OBJF_OWNS`): foreign handles and coroutines from the start,
+  and a list, a map or a byte buffer when it first gets a buffer. A
   collection walks these lists to free what the dead ones own (§11.5).
 
 The fast path is inline (heap.h): an object that owns nothing and ends at
@@ -1305,6 +1316,10 @@ near, or `gc.collect` asked for the whole heap (*major*).
   minimum (`--gc-min`, 64 KiB), doubled (up to 16 MiB) while a minor
   collection promotes more than an eighth of it, and grown to the size of
   the old objects a minor collection rescanned (up to the old generation's);
+* or, if that is more, what the last collection read to mark the roots
+  (`Process.root_bytes`, counted up to 16 MiB): every collection reads all of
+  them, so a deep call stack, a long mailbox or a large global segment makes
+  collections rarer, for as long as it is there;
 * with a heap quota, no more than three quarters of it, but always room for
   an eighth more than the live data, so a process near its quota collects a
   few times and then gets `E_QUOTA`, rather than collecting at every
@@ -1385,6 +1400,9 @@ touched again: its lines are free once no survivor is on them.
 * **A major collection** walks every owner and the whole `malloc` list the
   same way, and `heap_bytes` becomes the bytes marking counted. Every chunk
   is checked for free lines.
+* **A message's block** that no survivor is in is freed, by the first
+  collection after it arrived or by a later major one. A block of 512 bytes or
+  more that is kept has its free lines allocated into, like any chunk.
 
 The chunks with free lines are the allocator's next ones, those used most
 recently first. Under `--gc-stress` the free lines are filled with a garbage
@@ -1443,13 +1461,34 @@ combining marks and recomposes, per UAX #15; grapheme and word boundaries
 are state machines over the break classes, per UAX #29.
 
 Regular expressions (`core/regex.c`) use the same tables. A pattern is parsed to a
-tree and compiled to a small program, which `regex_search` runs as a Pike VM: a list
-of threads in priority order, each with its captures, one per program state, moved
-forward together one character at a time. A state enters a list once per position,
-which is what makes the work linear whatever the pattern. A loop whose body can match
-nothing compiles as `(x+)?`, so that a pass matching nothing leaves it as in a
-backtracking matcher. A search takes a budget of steps, which the natives draw from
-the instruction quota, since a native cannot be preempted.
+tree and compiled to a small program for a Pike VM: a list of threads in priority
+order, each with its captures, one per program state, moved forward together one
+character at a time. A state enters a list once per position, which is what makes the
+work linear whatever the pattern. A loop whose body can match nothing compiles as
+`(x+)?`, so that a pass matching nothing leaves it as in a backtracking matcher.
+
+Three engines run that program and find the same match, `regex_search` choosing:
+
+* the bytes no match can start with are skipped before any of them (`skip`);
+* **the DFA** (`dfa_search`): what the threads do at a character depends only on
+  where they are, in order, so each list of places is a state, made when first
+  reached, with a row of what each character leads to. ASCII characters that nothing
+  in the program tells apart share a column; others are remembered in a small table
+  by state and character. Assertions look at both sides of a place, so a state is
+  taken before following them, and keeps what they need of the character before.
+  A transition says whether a match ended, and whether the first thread is new, so the
+  search knows where the match began unless a thread that was not first won. States
+  over 256 KiB are thrown away and made again; if that comes too often the Pike VM
+  goes on instead;
+* **the backtracker** (`bits_search`) tries one way after another, with a bit for each
+  instruction at each byte that it has been there, so it is as linear. It finds the
+  groups within the span the DFA found, and short texts are its alone;
+* **the Pike VM** (`pike_search`) does spans too long for the backtracker's bits.
+
+The states and buffers stay with the regex for its next search, up to 64 KiB of
+buffers. A search takes a budget of steps, which the natives draw from the instruction
+quota, since a native cannot be preempted: a byte of the DFA is one step, a byte
+skipped an eighth.
 
 ### 11.10 Shared strings
 
@@ -1587,7 +1626,7 @@ Sched
   stripes[64]                          table locks, by pid % 64
   workers[] ──► Worker { qlock, q (ring of ready pids), frag, current, thread }
   lock, work_cv, stw_cv, resume_cv     idle workers, stop-the-world
-  timers (min-heap of {at, pid}), next_timer
+  timers (min-heap of {at, pid, p}), next_timer
   nidle, nwaiting, waking              who is idle, and the wake-one protocol
   io_queue, io_threads, io_inflight    the I/O pool (§15)
   poller, in_poller, wpolling,         the poller (§15)
@@ -1615,7 +1654,8 @@ table stripe  →  one process  →  a run queue | the scheduler lock | vm->lock
 ```
 
 No thread ever holds two process locks. Short critical sections use a
-`PlatLock` (`os_unfair_lock` on macOS, otherwise a `pthread` mutex); the
+`PlatLock` (`os_unfair_lock` on macOS, otherwise a `pthread` mutex), each on a
+cache line of its own, as each `Worker` is (`xalloc_line`); the
 scheduler and I/O pool use a `PlatMutex` with condition variables.
 
 **What is locked.** A running process touches only its own state, so the
@@ -1693,13 +1733,20 @@ it, and a wake-up needs that lock, so none is lost.
 
 ### 13.4 Timers
 
-`sleep`, `recvt`, `proc.call` deadlines and I/O timeouts add `{at, pid}` to
-one min-heap, under the scheduler lock. `next_timer` holds the earliest
-time, so a worker checks it with one atomic load per slice. An entry is
-live only if its process is still waiting for that same deadline
-(`wake_at == at`); anything else (a process woken early by a message,
-killed, or waiting for a different deadline) is dropped when it reaches the
-top. The timed-out instruction is run again and sees that its time has
+`sleep`, `recvt`, `proc.call` deadlines and I/O timeouts use one min-heap,
+under the scheduler lock, with one entry at most for each process
+(`timer_at` is its time, `timer_slot` its place). `next_timer` holds the
+earliest time, so a worker checks it with one atomic load per slice.
+
+Most waits end before their timeout does, and the next one's timeout is later.
+So an entry may be early, but never late: a process woken by a message leaves
+its entry in place, and when it waits again until a later time, `timer_add`
+has nothing to do and takes no lock. When the entry comes to the top,
+`timers_service` moves it to the time the process now waits for (`wake_at`), or
+takes it out if it waits for none. Only a wait until an earlier time moves an
+entry at once. `finish` takes out the entry of a process that ends. So a
+million requests, each with a timeout of ten minutes, cost one entry, not a
+million. The timed-out instruction is run again and sees that its time has
 passed.
 
 ### 13.5 Ending, links and monitors
@@ -1759,15 +1806,15 @@ first has finished, counting it among those stopped, so neither waits on the oth
  ─────────────────────                              ──────────
  send pid, value
    pin(R); check it is alive and its mailbox is under quota; unlock
-   copy the value into W's scratch process (W.frag)      (§11: msg_copy)
-     → InMsg { value, tag, objects (a detached list), bytes, count }
+   copy the value into W's scratch process (W.frag)      (msg_copy)
+     → InMsg { value, tag, objects (a detached list: a block, and the large ones), bytes, count }
    pin(R) again (it may have ended meanwhile)
    push the InMsg on R.inbox; R.mcount++
    if R is WAITING: ready it, on W's queue
    unlock R
                                          when R next runs (or at recv):
                                            under R's lock, for each InMsg:
-                                             gc_adopt: splice its objects onto R.heap, charge the bytes
+                                             gc_adopt: link the block among R's chunks and the rest onto R.heap, charge the bytes
                                              append {value, tag} to R.mbox
                                          recv: read the oldest message as the destination's type
                                            (a mismatch traps E_TYPE and leaves it)
@@ -1778,6 +1825,17 @@ first has finished, counting it among those stopped, so neither waits on the oth
   never collected; the receiver adopts the finished list on its own thread.
   A callback from a blocking C call sends from an I/O thread, which has a
   scratch process of its own (`tls_io_frag`).
+* **Planned, then built.** `msg_copy` (copy.c) first walks the value, breadth
+  first, giving each object its place and listing where every reference will
+  point, in the order it reads them. Then it allocates one block for all the
+  small objects (up to 2 KiB each, 16 MiB in all) and an object for each larger
+  one, and goes through them again in the same order, filling each in and taking
+  its references from the list. So a message of a thousand small objects is one
+  `malloc` and, once dropped, one `free`, its objects lie in the order they are
+  reached, and only the plan can trap, before anything is allocated. In the
+  block a list's storage, a map's table and a byte buffer's bytes are right
+  after their object. A map's table is copied as it is, except that keys hashed
+  by their address get new hashes, and a table with deleted entries is compacted.
 * **The copy happens outside any lock.** It may trap (a pointer or a
   foreign handle cannot be sent), and a trap must not leave a lock held.
   `frag_reset` frees whatever a trapped copy left behind.
@@ -2695,6 +2753,7 @@ with `_` hold helper modules.
 | `make check-poison` | New register windows filled with garbage: registers read before they are written but not cleared |
 | `make check-switch`, `check-loop` | The fallback dispatch builds |
 | a build without libffi | The FFI's tests are skipped cleanly |
+| `make check-unit` | What no program can see, in C against the VM's own functions (`tests/unit/unit.c`); also part of `check-tools` |
 | `make check-tools` | The monitor, `top`, the profiler, the tracer, `.loc`, the module cache, archives, and the optimizer's round trips and reports |
 | `make check-embed`, `check-bindgen` | The embedding library and its example host, and generated bindings |
 

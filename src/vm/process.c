@@ -417,8 +417,10 @@ bool proc_callback(Process *p, ObjClosure *cl, const Word *args) {
     bool in_foreign = p->in_foreign, resumed = p->resumed, ferr = p->foreign_err;
     int req = p->native_req;
     char fcode[sizeof p->foreign_code], fmsg[sizeof p->foreign_msg];
-    memcpy(fcode, p->foreign_code, sizeof fcode);
-    memcpy(fmsg, p->foreign_msg, sizeof fmsg);
+    if (ferr) { /* (they say nothing without it, and a sort comes here for each comparison) */
+        memcpy(fcode, p->foreign_code, sizeof fcode);
+        memcpy(fmsg, p->foreign_msg, sizeof fmsg);
+    }
     uint64_t deadline = p->fdwait.deadline;
 
     volatile uint32_t base = p->nframes;
@@ -478,8 +480,10 @@ bool proc_callback(Process *p, ObjClosure *cl, const Word *args) {
     p->resumed = resumed;
     p->native_req = req;
     p->foreign_err = ferr;
-    memcpy(p->foreign_code, fcode, sizeof fcode);
-    memcpy(p->foreign_msg, fmsg, sizeof fmsg);
+    if (ferr) {
+        memcpy(p->foreign_code, fcode, sizeof fcode);
+        memcpy(p->foreign_msg, fmsg, sizeof fmsg);
+    }
     p->fdwait.deadline = deadline;
     return ok;
 }

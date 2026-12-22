@@ -193,6 +193,7 @@ static void s_cmp(Gen *g) {
 
 static void s_sel(Gen *g) {
     if (chance(g, 30)) emit(g, "sel.f64 %s, %s, %s, %s", rf(g), ri(g), of(g), of(g));
+    else if (chance(g, 15)) emit(g, "sel.r R5, %s, %s", ri(g), chance(g, 50) ? "R5, \"yes\"" : chance(g, 50) ? "\"no\", R5" : "\"no\", \"yes\"");
     else emit(g, "sel %s, %s, %s, %s", ri(g), ri(g), oi(g), oi(g));
 }
 
@@ -438,7 +439,32 @@ static void s_global(Gen *g) {
     }
 }
 
+/* A place for t's width in P0's 128 bytes: P0[k], P0{k}, P0[I], P0{I*s+d}
+ * (at any alignment), or one that traps. */
+static const char *rawat(Gen *g, int width) {
+    static const int SCALE[] = {1, 2, 3, 4, 8};
+    char *s = slot(g);
+    int k = pick(g, 6), sc = SCALE[pick(g, 5)];
+    if (g->tries && chance(g, 25)) snprintf(s, 48, "P0{%s*%d%+d}", ri(g), sc, pick(g, 41) - 20);
+    else if (g->tries && chance(g, 10)) snprintf(s, 48, "P0{%d}", 128 - pick(g, 9));
+    else if (k == 0) snprintf(s, 48, "P0[%d]", pick(g, 16));
+    else if (k == 1) snprintf(s, 48, "P0{%d}", pick(g, 129 - width));
+    else if (k == 2) snprintf(s, 48, "[P0]");
+    else if (k == 3) snprintf(s, 48, "P0[%s]", masked(g, 15));
+    else snprintf(s, 48, "P0{%s*%d+%d}", masked(g, 7), sc, pick(g, 129 - 7 * sc - width));
+    return s;
+}
+
 static void s_raw(Gen *g) {
+    if (chance(g, 60)) { /* typed, at any place */
+        static const char *const T[] = {"i64", "i32", "u8", "f64", "i64", "i32", "u32", "i8"};
+        static const int W[] = {8, 4, 1, 8, 8, 4, 4, 1};
+        int t = pick(g, 8);
+        const char *at = rawat(g, W[t]);
+        if (chance(g, 50)) emit(g, "mov.%s %s, %s", T[t], t == 3 ? rf(g) : ri(g), at);
+        else emit(g, "mov.%s %s, %s", T[t], at, t == 3 ? of(g) : oi(g));
+        return;
+    }
     switch (pick(g, 6)) {
     case 0: case 1: { const char *i = masked(g, 15); emit(g, "mov P0[%s], %s", i, oi(g)); break; }
     case 2: { const char *i = masked(g, 15); emit(g, "mov %s, P0[%s]", ri(g), i); break; }

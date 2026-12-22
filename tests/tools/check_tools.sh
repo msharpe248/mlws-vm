@@ -25,6 +25,12 @@ grep -q '^\[deeper frames\];.*down;.*down [0-9]*$' "$FLAME" || fail "flame: deep
 [ "$(awk '{ if (length($0) > m) m = length($0) } END { print m }' "$FLAME")" -lt 4000 ] || fail "flame: a stack longer than 128 frames"
 rm -f "$FLAME" "$DEEP" "$DEEP.masm"
 
+# the instructions that have fast forms take them
+OUT=$($BIN run --jit off --profile tests/tools/_fast_forms.masm 2>&1) || fail "fast forms: $OUT"
+echo "$OUT" | grep -q "_fast_forms.forms" || fail "fast forms: not in the profile"
+SLOW=$(echo "$OUT" | sed -n '/on the general path/,/^$/p' | grep "_fast_forms.forms" || true)
+[ -z "$SLOW" ] || fail "on the general path: $SLOW"
+
 # .loc: the profile's program lines, and `dis` printing the runs back
 REPORT=$($BIN run --profile tests/asm/loc.masm 2>&1)
 echo "$REPORT" | grep -q "hot program lines" || fail "profile: no program lines"
@@ -1674,4 +1680,15 @@ MINGW* | MSYS* | CYGWIN*) ;;
     ;;
 esac
 
-echo "check-tools: profile, .loc, asm -W, bundle, dap, node, names, cache, lib, --also, opt, fuzz, trace, jit, monitor, top, signals OK"
+at "scheduler"
+# One timer for each process that waits, however often it has waited before; and
+# slices that go straight on while the only timer is far off (--jit off: the
+# number of slices is the same everywhere).
+SCHED=$($BIN run --stats --jit off --threads 1 tests/tools/_timers.masm 2>&1 | grep '^scheduler:') || fail "scheduler: no such line in --stats"
+SLICES=$($BIN run --stats --jit off --threads 1 tests/tools/_timers.masm 2>&1 | sed -n 's/.*at once, \([0-9]*\) time slices/\1/p')
+STRAIGHT=$(echo "$SCHED" | sed -n 's/^scheduler: *\([0-9]*\) slices.*/\1/p')
+TIMERS=$(echo "$SCHED" | sed -n 's/.* \([0-9]*\) timers at most at once/\1/p')
+[ "$TIMERS" -le 3 ] || fail "scheduler: $TIMERS timers for 3 processes"
+[ "$STRAIGHT" -ge 5000 ] || fail "scheduler: only $STRAIGHT of $SLICES slices went straight on beside a sleeper"
+
+echo "check-tools: profile, .loc, asm -W, bundle, dap, node, names, cache, lib, --also, opt, fuzz, trace, jit, monitor, top, signals, scheduler OK"

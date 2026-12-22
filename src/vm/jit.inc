@@ -694,6 +694,9 @@ static bool jit_ends_block(uint16_t x) {
     case Q_BEQ_EKK: case Q_BNE_EKK: case Q_TCALL_R:
     case Q_BISA: case Q_BNISA: case Q_BEQ_RG: case Q_BNE_RG:
     case Q_BZ_MB_U8: case Q_BNZ_MB_U8:
+#define X(N, o) case Q_##N##_WW: case Q_##N##_WK:
+        QBRANCH_OPS(X)
+#undef X
     case Q_CALL_RK: case Q_CALLI_R: case Q_CALLI_RK: case Q_JTAB: case Q_TCALLI_R: return true;
     default: return false;
     }
@@ -742,9 +745,47 @@ static bool jit_handles(uint16_t x) {
     case Q_LDE_I: case Q_LDE_F: case Q_LDE_R: case Q_STE_I: case Q_STE_F: case Q_STE_R:
     case Q_LDEK_I: case Q_LDEK_F: case Q_LDEK_R: case Q_STEK_I: case Q_STEK_F: case Q_STEK_R:
     case JX_ARITH: case JX_SET: case JX_FARITH:
+#define X(N, o) case Q_##N##_III: case Q_##N##_IIK: case Q_##N##_II: case Q_##N##_IK:
+        QMINMAX_OPS(X)
+#undef X
+#define X(N, o) case Q_W##N##_III: case Q_W##N##_IIK: case Q_W##N##_II: case Q_W##N##_IK:
+        QARITH_OPS(X)
+#undef X
+#define X(N, o) case Q_##N##_III: case Q_##N##_IIK:
+        QSET_OPS(X)
+#undef X
+#define X(B, bank, w) case Q_SEL_##B##_RR: case Q_SEL_##B##_RK: case Q_SEL_##B##_KR: case Q_SEL_##B##_KK:
+        QSEL_OPS(X)
+#undef X
+#define X(T, bank, e) case Q_LDM_##T: case Q_LDMX_##T:
+        QLOAD_OPS(X)
+#undef X
+#define X(T, w, e) case Q_STM_##T: case Q_STMX_##T:
+        QSTORE_OPS(X)
+#undef X
+#define X(W) case Q_STMK_##W: case Q_STMXK_##W:
+        QSTOREK_OPS(X)
+#undef X
+    case Q_DIV_III: case Q_DIV_II: case Q_REM_III: case Q_REM_II:
+    case Q_INEG_I: case Q_INEG_II: case Q_IABS_I: case Q_IABS_II: case Q_INOT_I: case Q_INOT_II:
+    case Q_ICLZ_I: case Q_ICLZ_II: case Q_ICTZ_I: case Q_ICTZ_II:
+    case Q_CVT_IF: case Q_STRCMP: case Q_LPOP_I: case Q_LPOP_F: case Q_LPOP_R:
         return true;
+    case Q_IPOPCNT_I: case Q_IPOPCNT_II: return jm_has(JM_POPCNT);
+    case Q_FLOOR_F: case Q_FLOOR_FF: case Q_CEIL_F: case Q_CEIL_FF: case Q_TRUNC_F: case Q_TRUNC_FF:
+        return jm_has(JM_ROUNDING);
+    case Q_ROUND_F: case Q_ROUND_FF: return jm_has(JM_ROUND);
+    case Q_FMA_FFFF: return jm_has(JM_FMA);
     default: return false;
     }
+}
+
+/* The P register of a typed access to raw memory whose segment and bounds the
+ * JIT checks (jit_raw), or -1. */
+static int jit_praw_reg(const Insn *in, uint16_t x) {
+    if (x == Q_LDMB_U8 || (x >= Q_LDM_U8 && x <= Q_LDMX_P)) return in->r[1];
+    if ((x >= Q_STMB_U8 && x <= Q_BNZ_MB_U8) || (x >= Q_STM_1 && x <= Q_STMXK_8)) return in->r[0];
+    return -1;
 }
 
 /* Generic instructions the JIT compiles from their operands (they have no
@@ -823,8 +864,9 @@ static JIT_CC JitStep jit_step(Ctx *c, const Insn *in, uint32_t left) {
     int st = qhandlers[x](c, in, 0, c->I, c->F, c->R);
 #endif
     c->stepping = false;
-    c->ibase = ib;
-    uint64_t nl = p->insns <= ib ? ib - p->insns : 0;
+    /* A native may have used more than the slice had: it ends, and all of it counts. */
+    c->ibase = p->insns <= ib ? ib : p->insns;
+    uint64_t nl = c->ibase - p->insns;
     if (st != SLICE_YIELD) { /* done, blocked, failed, ...: as the handler says */
         c->jnext = NULL, c->jstatus = st;
         return (JitStep){NULL, nl};
@@ -1845,13 +1887,19 @@ static JIT_CC JitWord jit_mhas(const Obj *ob, const Insn *in, uint64_t key) {
     return (JitWord){map_find((ObjMap *)ob, k, (uint8_t)(in->target & 0xFF)) != NULL, 1};
 }
 
-/* Raw indexed byte memory check (P{I}, .u8): verifies raw segment, live,
+static JIT_CC JitWord jit_strcmp(const Obj *a, const Obj *b) {
+    if (!a || !b || a->kind != OBJ_STRING || b->kind != OBJ_STRING) return (JitWord){0, 0};
+    return (JitWord){(uint64_t)(int64_t)q_strcmp(a, b), 1};
+}
+
+/* The check of `width` bytes of raw memory at P + ix: verifies raw segment, live,
  * generation and bounds (or uses the enclosing loop's hoisted base & size);
  * returns the data base register and byte offset register in out_base and out_off.
  * Note: for a hoisted pointer with non-zero offset, comparing ix unsigned
  * against (size - off) keeps the fast path to one compare; a negative ix with
- * off + ix >= 0 side-exits cleanly to the interpreter. */
-static void jit_raw_u8(JComp *j, uint32_t pc, unsigned preg, int ix, int *out_base, int *out_off) {
+ * off + ix >= 0 side-exits cleanly to the interpreter. The last byte is
+ * compared too, once the first is known to be inside (so it cannot wrap). */
+static void jit_raw(JComp *j, uint32_t pc, unsigned preg, int ix, int width, int *out_base, int *out_off) {
     JBuf *b = &j->b;
     if (j->loop) {
         for (int k = 0; k < j->loop->np; k++) {
@@ -1860,6 +1908,11 @@ static void jit_raw_u8(JComp *j, uint32_t pc, unsigned preg, int ix, int *out_ba
                 int sz = jc_ireg[j->loop->psize_slot[k]];
                 jm_cmp(b, ix, sz);
                 SIDE_IF(JC_HS);
+                if (width > 1) {
+                    jm_alui(b, JA_ADD, JR_S3, ix, width - 1);
+                    jm_cmp(b, JR_S3, sz);
+                    SIDE_IF(JC_HS);
+                }
                 *out_base = base;
                 *out_off = ix;
                 return;
@@ -1891,9 +1944,32 @@ static void jit_raw_u8(JComp *j, uint32_t pc, unsigned preg, int ix, int *out_ba
     jm_ld32(b, JR_S2, JR_S1, (int64_t)offsetof(Segment, size));
     jm_cmp(b, JR_S0, JR_S2);
     SIDE_IF(JC_HS);
+    if (width > 1) {
+        jm_alui(b, JA_ADD, JR_S3, JR_S0, width - 1);
+        jm_cmp(b, JR_S3, JR_S2);
+        SIDE_IF(JC_HS);
+    }
     jm_ld(b, JR_S1, JR_S1, (int64_t)offsetof(Segment, data));
     *out_base = JR_S1;
     *out_off = JR_S0;
+}
+/* The same at [P + I*s + d], as Q_LDMX_* and the others hold it (or [P + d]). */
+static void jit_raw_at(JComp *j, const Insn *in, uint32_t pc, unsigned preg, bool idx, int width, int *base, int *off) {
+    JBuf *b = &j->b;
+    int ix = JR_S4;
+    if (!idx) {
+        jm_movi(b, ix, (uint64_t)in->k.i);
+    } else {
+        uint32_t s = in->target;
+        int r = jc_get(j, 0, in->r[2]);
+        if (s & (s - 1)) jm_alui(b, JA_MUL, ix, r, s);
+        else if (s > 1) jm_alui(b, JA_SHL, ix, r, __builtin_ctz(s));
+        else if (!s) jm_movi(b, ix, 0);
+        else if (in->k.i) jm_mov(b, ix, r);
+        else ix = r;
+        if (in->k.i) jm_alui(b, JA_ADD, ix, ix, in->k.i);
+    }
+    jit_raw(j, pc, preg, ix, width, base, off);
 }
 
 static JitWord jit_mgetv(const Obj *ob, const Insn *in, uint64_t key, uint8_t tag) {
@@ -2054,6 +2130,9 @@ static void jit_insn(JComp *j, const Insn *in, uint16_t x, uint32_t pc, uint32_t
     j->jc.pin[0] = j->jc.pin[1] = 0;
     j->jc.cur_pin[0] = j->jc.cur_pin[1] = 0;
     switch (x) {
+#define X(N, o) case Q_W##N##_III: case Q_W##N##_IIK: case Q_W##N##_II: case Q_W##N##_IK: /* (i32: the low 32 bits, extended) */
+        QARITH_OPS(X)
+#undef X
     case JX_ARITH: { /* (two operands: the destination is the first; 4+: accumulate in S3) */
         static const int ops[] = {[OP_ADD] = JA_ADD, [OP_SUB] = JA_SUB, [OP_MUL] = JA_MUL,
                                   [OP_AND] = JA_AND, [OP_OR] = JA_OR, [OP_XOR] = JA_XOR};
@@ -2064,6 +2143,7 @@ static void jit_insn(JComp *j, const Insn *in, uint16_t x, uint32_t pc, uint32_t
             s2 = jit_gen_src(j, c, pc, JR_S4);
             d = jc_def(j, 0, REG_IDX(in->ops[0].reg));
             jm_alu(b, aop, d, s1, s2);
+            if (in->type == T_I32) jm_sext32(b, d, d);
             return;
         }
         s1 = jit_gen_src(j, &in->ops[1], pc, JR_S3);
@@ -2163,6 +2243,9 @@ static void jit_insn(JComp *j, const Insn *in, uint16_t x, uint32_t pc, uint32_t
         }
         return;
     }
+#define X(N, o) case Q_##N##_III: case Q_##N##_IIK:
+        QSET_OPS(X)
+#undef X
     case JX_SET: {
         static const int sc[] = {[OP_SEQ] = JC_EQ, [OP_SNE] = JC_NE, [OP_SLT] = JC_LT,
                                  [OP_SLE] = JC_LE, [OP_SGT] = JC_GT, [OP_SGE] = JC_GE};
@@ -2199,6 +2282,184 @@ static void jit_insn(JComp *j, const Insn *in, uint16_t x, uint32_t pc, uint32_t
         s1 = jc_get(j, 0, in->r[three ? 1 : 0]);
         d = jc_def(j, 0, in->r[0]);
         jm_divk(b, d, s1, in->k.i, x == Q_REM_IIK || x == Q_REM_IK);
+        return;
+    }
+#define X(N, o) case Q_##N##_III: case Q_##N##_IIK: case Q_##N##_II: case Q_##N##_IK:
+        QMINMAX_OPS(X)
+#undef X
+        s1 = jit_gen_src(j, &in->ops[in->nops == 3 ? 1 : 0], pc, JR_S3);
+        s2 = jit_gen_src(j, &in->ops[in->nops - 1], pc, JR_S4);
+        d = jc_def(j, 0, in->r[0]);
+        jm_cmp(b, s1, s2);
+        jm_csel(b, d, s1, s2, in->op == OP_MIN ? JC_LT : JC_GT);
+        return;
+    case Q_DIV_III: case Q_DIV_II: case Q_REM_III: case Q_REM_II:
+        s1 = jc_get(j, 0, in->r[in->nops == 3 ? 1 : 0]);
+        s2 = jc_get(j, 0, in->r[in->nops - 1]);
+        if (JM_DIV_NEG1) {
+            SIDE_IF_NULL(s2);
+        } else { /* 0 or -1 */
+            jm_alui(b, JA_ADD, JR_S0, s2, 1);
+            jm_cmpi(b, JR_S0, 1);
+            SIDE_IF(JC_LS);
+        }
+        d = jc_def(j, 0, in->r[0]);
+        jm_divr(b, d, s1, s2, in->op == OP_REM);
+        return;
+#define X(N, e) case Q_I##N##_I: case Q_I##N##_II:
+        QIUNARY_OPS(X)
+#undef X
+        s1 = jc_get(j, 0, in->r[in->nops - 1]);
+        d = jc_def(j, 0, in->r[0]);
+        jm_iun(b, in->op == OP_NEG ? JU_NEG : in->op == OP_ABS ? JU_ABS : in->op == OP_NOT ? JU_NOT
+                  : in->op == OP_POPCNT ? JU_POPCNT : in->op == OP_CLZ ? JU_CLZ : JU_CTZ, d, s1);
+        return;
+    case Q_FLOOR_F: case Q_FLOOR_FF: case Q_CEIL_F: case Q_CEIL_FF: case Q_TRUNC_F: case Q_TRUNC_FF:
+    case Q_ROUND_F: case Q_ROUND_FF:
+        s1 = jc_get(j, 1, in->r[in->nops - 1]);
+        d = jc_def(j, 1, in->r[0]);
+        jm_frnd(b, in->op == OP_FLOOR ? JN_FLOOR : in->op == OP_CEIL ? JN_CEIL : in->op == OP_TRUNC ? JN_TRUNC : JN_ROUND, d, s1);
+        return;
+    case Q_FMA_FFFF: {
+        s1 = jc_get(j, 1, in->r[1]);
+        s2 = jc_get(j, 1, in->r[2]);
+        int s3 = jc_get(j, 1, (int)in->target);
+        d = jc_def(j, 1, in->r[0]);
+        jm_fma(b, d, s1, s2, s3);
+        return;
+    }
+    case Q_CVT_IF:
+        s1 = jc_get(j, 1, in->r[1]);
+        if (!jm_cvt_if(b, JR_S0, s1)) {
+            jm_movi(b, JR_S1, (uint64_t)INT64_MIN);
+            jm_cmp(b, JR_S0, JR_S1);
+            SIDE_IF(JC_EQ);
+        }
+        d = jc_def(j, 0, in->r[0]);
+        jm_mov(b, d, JR_S0);
+        return;
+#define X(N, o) case Q_##N##_WW: case Q_##N##_WK:
+        QBRANCH_OPS(X)
+#undef X
+    {
+        static const int cc[] = {[OP_BEQ] = JC_EQ, [OP_BNE] = JC_NE, [OP_BLT] = JC_LT,
+                                 [OP_BLE] = JC_LE, [OP_BGT] = JC_GT, [OP_BGE] = JC_GE};
+        s1 = jc_get(j, 0, in->r[0]);
+        if (in->ops[1].mode == OM_REG) {
+            s2 = jc_get(j, 0, in->r[1]);
+            jc_flush(j); /* (the registers still hold them) */
+            jm_cmp32(b, s1, s2);
+        } else {
+            jc_flush(j);
+            jm_cmpi32(b, s1, (uint32_t)in->k.i);
+        }
+        jbranch(j, FX_BCOND, cc[in->op], 0, false, TO_BODY, t);
+        return;
+    }
+#define X(B, bank, w) case Q_SEL_##B##_RR: case Q_SEL_##B##_RK: case Q_SEL_##B##_KR: case Q_SEL_##B##_KK:
+        QSEL_OPS(X)
+#undef X
+    {
+        int bank = (x - Q_SEL_I_RR) / 4, v[2];
+        s1 = jc_get(j, 0, in->r[1]);
+        for (int k = 0; k < 2; k++) {
+            const Operand *o = &in->ops[2 + k];
+            int into = bank == 1 ? (k ? JF_S1 : JF_S0) : (k ? JR_S1 : JR_S0);
+            v[k] = into;
+            if (o->mode != OM_REG && bank == 1) {
+                double c;
+                memcpy(&c, &o->kw, 8);
+                jm_fconst(b, into, c);
+            } else if (o->mode != OM_REG) {
+                jm_movi(b, into, o->kw);
+            } else if (bank == 2) {
+                jld_r(j, into, REG_IDX(o->reg));
+            } else {
+                v[k] = jc_get(j, bank, REG_IDX(o->reg));
+            }
+        }
+        d = bank == 2 ? JR_S0 : jc_def(j, bank, in->r[0]);
+        jm_cmpi(b, s1, 0);
+        if (bank == 1) jm_fcsel(b, d, v[0], v[1], JC_NE);
+        else jm_csel(b, d, v[0], v[1], JC_NE);
+        if (bank == 2) jst_r(j, JR_S0, in->r[0]);
+        return;
+    }
+    case Q_STRCMP:
+        jc_flush(j);
+        jld_r(j, JR_A0, in->r[1]);
+        jld_r(j, JR_A1, in->r[2]);
+        jm_ccall(b, (const void *)jit_strcmp);
+        SIDE_IF_NULL(JR_R1);
+        d = jc_def(j, 0, in->r[0]);
+        jm_mov(b, d, JR_R0);
+        return;
+    case Q_LPOP_I: case Q_LPOP_F: case Q_LPOP_R: {
+        static const uint8_t tag[] = {T_I64, T_F64, T_R};
+        int bank = x - Q_LPOP_I;
+        jld_r(j, JR_S0, in->r[1]);
+        if (j->jc.rk[in->r[1]].kind != OBJ_LIST) {
+            SIDE_IF_NULL(JR_S0);
+            jm_ld8(b, JR_S1, JR_S0, (int64_t)offsetof(Obj, kind));
+            jm_cmpi32(b, JR_S1, OBJ_LIST);
+            SIDE_IF(JC_NE);
+            j->jc.rk[in->r[1]].kind = OBJ_LIST, j->jc.rk[in->r[1]].def = NULL;
+        }
+        jm_ld32(b, JR_S3, JR_S0, (int64_t)offsetof(ObjList, len));
+        SIDE_IF_NULL(JR_S3);
+        jm_alui(b, JA_SUB, JR_S3, JR_S3, 1);
+        jm_ld(b, JR_S1, JR_S0, (int64_t)offsetof(ObjList, tags));
+        jm_ld8x(b, JR_S2, JR_S1, JR_S3);
+        jm_cmpi32(b, JR_S2, tag[bank]);
+        SIDE_IF(JC_NE);
+        jm_movi(b, JR_S2, 0); /* from here on it is done */
+        jm_st8x(b, JR_S2, JR_S1, JR_S3);
+        jm_ld(b, JR_S1, JR_S0, (int64_t)offsetof(ObjList, items));
+        jm_ldx(b, JR_S4, JR_S1, JR_S3);
+        jm_stx(b, JR_S2, JR_S1, JR_S3);
+        jm_st32(b, JR_S3, JR_S0, (int64_t)offsetof(ObjList, len));
+        if (bank == 2) jst_r(j, JR_S4, in->r[0]);
+        else if (bank == 1) d = jc_def(j, 1, in->r[0]), jm_fmov_from_x(b, d, JR_S4);
+        else d = jc_def(j, 0, in->r[0]), jm_mov(b, d, JR_S4);
+        return;
+    }
+#define X(T, bank, e) case Q_LDM_##T: case Q_LDMX_##T:
+        QLOAD_OPS(X)
+#undef X
+    {
+        int base, off;
+        jit_raw_at(j, in, pc, in->r[1], (x - Q_LDM_U8) & 1, type_size((MlwsType)in->type), &base, &off);
+        if (in->type == T_F64) {
+            d = jc_def(j, 1, in->r[0]);
+            jm_fldb(b, d, base, off);
+        } else if (in->type == T_P) {
+            jm_ldb(b, JR_S0, base, off);
+            jm_st(b, JR_S0, JR_WIN, jwoff(j, BANK_P, in->r[0]));
+        } else {
+            d = jc_def(j, 0, in->r[0]);
+            if (in->type == T_U8) jm_ld8x(b, d, base, off);
+            else if (in->type == T_I32) jm_lds32b(b, d, base, off);
+            else jm_ldb(b, d, base, off);
+        }
+        return;
+    }
+#define X(T, w, e) case Q_STM_##T: case Q_STMX_##T:
+        QSTORE_OPS(X)
+#undef X
+#define X(W) case Q_STMK_##W: case Q_STMXK_##W:
+        QSTOREK_OPS(X)
+#undef X
+    {
+        int base, off, w = type_size((MlwsType)in->type), val = JR_S2;
+        bool k = x >= Q_STMK_1, f = !k && in->type == T_F64;
+        if (!k && in->type != T_P) val = jc_get(j, f, in->r[1]);
+        jit_raw_at(j, in, pc, in->r[0], (x - (k ? Q_STMK_1 : Q_STM_1)) & 1, w, &base, &off);
+        if (k) jm_movi(b, val, in->ops[1].kw);
+        else if (in->type == T_P) jm_ld(b, val, JR_WIN, jwoff(j, BANK_P, in->r[1]));
+        if (f) jm_fstb(b, val, base, off);
+        else if (w == 1) jm_st8x(b, val, base, off);
+        else if (w == 4) jm_st32b(b, val, base, off);
+        else jm_stb(b, val, base, off);
         return;
     }
     case Q_JMP: jc_flush(j); jbranch(j, FX_B, 0, 0, false, TO_BODY, t); return;
@@ -2415,7 +2676,7 @@ static void jit_insn(JComp *j, const Insn *in, uint16_t x, uint32_t pc, uint32_t
     case Q_LDMB_U8: {
         int rbase, roff;
         s1 = jc_get(j, 0, in->r[2]);
-        jit_raw_u8(j, pc, in->r[1], s1, &rbase, &roff);
+        jit_raw(j, pc, in->r[1], s1, 1, &rbase, &roff);
         d = jc_def(j, 0, in->r[0]);
         jm_ld8x(b, d, rbase, roff);
         return;
@@ -2424,14 +2685,14 @@ static void jit_insn(JComp *j, const Insn *in, uint16_t x, uint32_t pc, uint32_t
         int rbase, roff;
         s1 = jc_get(j, 0, in->r[2]);
         s2 = jc_get(j, 0, in->r[1]);
-        jit_raw_u8(j, pc, in->r[0], s1, &rbase, &roff);
+        jit_raw(j, pc, in->r[0], s1, 1, &rbase, &roff);
         jm_st8x(b, s2, rbase, roff);
         return;
     }
     case Q_STMBK_U8: {
         int rbase, roff;
         s1 = jc_get(j, 0, in->r[2]);
-        jit_raw_u8(j, pc, in->r[0], s1, &rbase, &roff);
+        jit_raw(j, pc, in->r[0], s1, 1, &rbase, &roff);
         jm_movi(b, JR_S2, (uint8_t)in->k.i);
         jm_st8x(b, JR_S2, rbase, roff);
         return;
@@ -2439,7 +2700,7 @@ static void jit_insn(JComp *j, const Insn *in, uint16_t x, uint32_t pc, uint32_t
     case Q_BZ_MB_U8: case Q_BNZ_MB_U8: {
         int rbase, roff;
         s1 = jc_get(j, 0, in->r[1]);
-        jit_raw_u8(j, pc, in->r[0], s1, &rbase, &roff);
+        jit_raw(j, pc, in->r[0], s1, 1, &rbase, &roff);
         jm_ld8x(b, JR_S2, rbase, roff);
         jc_flush(j);
         jbranch(j, FX_CB, 0, JR_S2, x == Q_BNZ_MB_U8, TO_BODY, t);
@@ -2851,7 +3112,7 @@ static bool jit_worth_entering(const Function *f, const uint16_t *xop, uint32_t 
 static bool jit_calls_out(const Insn *in, uint16_t x) {
     if (jit_alloc_inline(in, x)) return false;
     return jit_calls(x) || x == Q_JTAB || x == Q_NEW || x == Q_LNEW || x == Q_MNEW || x == Q_MSET || x == Q_MHAS ||
-           x == Q_MGET_R || x == Q_MGETV_I || x == Q_MGETV_F || x == Q_MGETV_R ||
+           x == Q_STRCMP || x == Q_MGET_R || x == Q_MGETV_I || x == Q_MGETV_F || x == Q_MGETV_R ||
            (x >= Q_STRCAT_RK && x <= Q_BUFPUSH_I);
 }
 
@@ -3115,12 +3376,10 @@ static size_t jit_loops(JComp *j, const uint16_t *jx, const uint8_t *lead, JLoop
                     if (in->ops[k].mode == OM_REG && REG_BANK(in->ops[k].reg) == BANK_R) rkind[REG_IDX(in->ops[k].reg)] = 255;
             }
             if (!in_loop[pc]) continue;
-            if (x == Q_LDMB_U8) {
-                if (jit_dom_back(f, jx, in_loop, L, E, pc, work_seen, work, succ) && praw_reads[in->r[1]] < UINT16_MAX)
-                    praw_reads[in->r[1]]++;
-            } else if (x == Q_STMB_U8 || x == Q_STMBK_U8 || x == Q_BZ_MB_U8 || x == Q_BNZ_MB_U8) {
-                if (jit_dom_back(f, jx, in_loop, L, E, pc, work_seen, work, succ) && praw_reads[in->r[0]] < UINT16_MAX)
-                    praw_reads[in->r[0]]++;
+            int praw = jit_praw_reg(in, x);
+            if (praw >= 0) {
+                if (jit_dom_back(f, jx, in_loop, L, E, pc, work_seen, work, succ) && praw_reads[praw] < UINT16_MAX)
+                    praw_reads[praw]++;
             } else if (x >= Q_LDF_I && x <= Q_LDF_R) {
                 if (jit_dom_back(f, jx, in_loop, L, E, pc, work_seen, work, succ))
                     jit_rkind_req(rkind, relem, rdef, in->r[1], OBJ_STRUCT, 0, in->k.p);
@@ -3175,9 +3434,8 @@ static size_t jit_loops(JComp *j, const uint16_t *jx, const uint8_t *lead, JLoop
                     jit_insn_rw(&f->code[pc], &rd, &wr);
                     for (int b = 0; b < NBANKS; b++) ird.b[b] |= rd.b[b], iwr.b[b] |= wr.b[b];
                     uint16_t x = jx[pc];
-                    if (x == Q_LDMB_U8) inner_praw |= 1u << f->code[pc].r[1];
-                    else if (x == Q_STMB_U8 || x == Q_STMBK_U8 || x == Q_BZ_MB_U8 || x == Q_BNZ_MB_U8)
-                        inner_praw |= 1u << f->code[pc].r[0];
+                    int praw = jit_praw_reg(&f->code[pc], x);
+                    if (praw >= 0) inner_praw |= 1u << praw;
                 }
                 uint32_t inv_r = ird.b[BANK_R] & ~iwr.b[BANK_R];
                 uint32_t inv_p = ird.b[BANK_P] & ~iwr.b[BANK_P];

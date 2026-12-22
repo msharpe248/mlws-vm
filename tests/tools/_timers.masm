@@ -1,0 +1,33 @@
+; (Run by check_tools.sh with --stats.) Two processes answer each other 20,000
+; times, each wait with a timeout of ten minutes that never comes: one timer
+; for each process is enough. Then main computes while a third sleeps: its
+; time slices go straight on from one to the next, since that sleeper's time is
+; far off.
+.func echo
+1:  recvt I0, 600000, 2f
+    bz I0, 2f
+    send I0, 1
+    jmp 1b
+2:  ret
+.endf
+.func sleeper
+    sleep 600000
+    ret
+.endf
+.func main
+    spawn echo -> (I9)
+    mov I0, 0
+1:  send I9, PID
+    recvt I1, 600000, 2f
+    inc I0
+    blt I0, 20000, 1b
+2:  send I9, 0
+    spawn sleeper
+    sleep 1                            ; let it begin
+    mov I0, 0
+3:  add I1, I0
+    xor I1, I0
+    inc I0
+    blt I0, 5000000, 3b
+    ret 0
+.endf

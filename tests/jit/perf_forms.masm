@@ -24,7 +24,7 @@
 ; expect-jit: compiled wide_lpush 12
 ; expect-jit: compiled map_ops 20
 ; expect-jit: compiled raw_bytes 37
-; expect-jit: compiled div_edges 178
+; expect-jit: compiled div_edges 222
 ; expect-jit: compiled ret_swap 7
 ; expect-jit: compiled tcall_swap 5
 ; expect-jit: compiled loop_alloc 14

@@ -34,7 +34,8 @@
 #define STEAL_MAX 32
 
 typedef struct {
-    uint64_t at, pid; /* wake process `pid` at `at` (ns), if still applicable */
+    uint64_t at, pid; /* wake process `pid` at `at` (ns), or see then when it is to wake */
+    Process *p;       /* the same (valid while the entry is there) */
 } Timer;
 
 typedef struct {
@@ -53,6 +54,7 @@ typedef struct Worker {
     size_t qcap, qhead, qlen;
     _Atomic size_t qlen_hint; /* relaxed mirror of qlen, for fast same-process continuation */
     _Atomic uint64_t slices;  /* per-worker slice counter (avoids contending on VM.slices) */
+    _Atomic uint64_t straight; /* those that went straight on into the next (sched_fast_continue) */
     uint32_t run_streak;      /* consecutive fast-continued slices on current */
     Process *frag;    /* allocation target for outgoing messages (never runs) */
     Process *current; /* the process this worker is running, or NULL */
@@ -72,7 +74,8 @@ typedef struct Sched {
     int nworkers; /* allocated */
     int nrun;     /* taking part in the current sched_run */
     bool running;
-    VEC(Timer) timers; /* min-heap by wake time */
+    VEC(Timer) timers; /* min-heap by time, each process's own entry (Process.timer_slot) */
+    uint64_t timers_most; /* the most there have been at once */
     _Atomic uint64_t next_timer; /* earliest timer, 0 = none (a hint read without the lock) */
     PlatMutex *dl_lock;             /* the deadlines (taken alone, or after a process's lock) */
     VEC(Deadline) deadlines;        /* min-heap by time, each process's own entry (Process.dl_slot) */
@@ -130,7 +133,7 @@ static Process *frag_new(VM *vm) {
 }
 
 static Worker *worker_new(VM *vm, int id) {
-    Worker *w = xcalloc(1, sizeof *w);
+    Worker *w = xalloc_line(sizeof *w); /* (other threads read its queue; its neighbours are other workers) */
     w->vm = vm;
     w->id = id;
     w->qlock = plat_lock_new();
@@ -356,76 +359,125 @@ void sched_start(VM *vm, Process *p) {
     plat_unlock(p->lock);
 }
 
-/* ---- timers (binary min-heap under the sched lock; stale entries are skipped) */
+/* ---- timers -------------------------------------------------------------------------
+ *
+ * A min-heap, by time, of the processes that wait with a timeout or sleep: one
+ * entry for each at most (Process.timer_slot says where). An entry may be
+ * early, never late: most waits end before their timeout does, and the next
+ * one's is later, so a process that waits again leaves its entry where it is,
+ * without taking a lock, and the entry is moved to the time meant (wake_at) if
+ * it is ever reached. It goes when it is reached and the process does not
+ * wait, or when the process ends. */
 
 static void timers_changed(Sched *s) { atomic_store(&s->next_timer, s->timers.n ? s->timers.v[0].at : 0); }
 
-static void timer_add(Sched *s, Process *p) {
-    plat_mutex_lock(s->lock);
-    Timer t = {p->wake_at, p->pid};
-    VEC_PUSH(s->timers, t);
-    size_t i = s->timers.n - 1;
+static void timer_set(Sched *s, size_t i, Timer t) {
+    s->timers.v[i] = t;
+    t.p->timer_slot = (uint32_t)i;
+}
+
+static void timer_up(Sched *s, size_t i) {
+    Timer t = s->timers.v[i];
     while (i > 0) {
         size_t parent = (i - 1) / 2;
-        if (s->timers.v[parent].at <= s->timers.v[i].at) break;
-        Timer tmp = s->timers.v[parent];
-        s->timers.v[parent] = s->timers.v[i];
-        s->timers.v[i] = tmp;
+        if (s->timers.v[parent].at <= t.at) break;
+        timer_set(s, i, s->timers.v[parent]);
         i = parent;
     }
+    timer_set(s, i, t);
+}
+
+static void timer_down(Sched *s, size_t i) {
+    Timer t = s->timers.v[i];
+    for (;;) {
+        size_t l = 2 * i + 1, r = l + 1, m = l;
+        if (l >= s->timers.n) break;
+        if (r < s->timers.n && s->timers.v[r].at < s->timers.v[l].at) m = r;
+        if (t.at <= s->timers.v[m].at) break;
+        timer_set(s, i, s->timers.v[m]);
+        i = m;
+    }
+    timer_set(s, i, t);
+}
+
+/* p, which is locked, is to wake at p->wake_at. */
+static void timer_add(Sched *s, Process *p) {
+    if (p->timer_at && p->timer_at <= p->wake_at) return;
+    plat_mutex_lock(s->lock);
+    Timer t = {p->wake_at, p->pid, p};
+    if (p->timer_at) {
+        s->timers.v[p->timer_slot] = t;
+        timer_up(s, p->timer_slot);
+    } else {
+        VEC_PUSH(s->timers, t);
+        timer_up(s, s->timers.n - 1);
+        if (s->timers.n > s->timers_most) s->timers_most = s->timers.n;
+    }
+    p->timer_at = t.at;
     timers_changed(s);
-    if (i == 0 && s->nidle > 0) plat_cond_signal(s->work_cv); /* a new earliest: an idle worker re-arms */
-    if (i == 0 && s->wpolling) plat_poller_wake(atomic_load(&s->poller));
+    if (p->timer_slot == 0 && s->nidle > 0) plat_cond_signal(s->work_cv); /* a new earliest: an idle worker re-arms */
+    if (p->timer_slot == 0 && s->wpolling) plat_poller_wake(atomic_load(&s->poller));
     plat_mutex_unlock(s->lock);
 }
 
-static void timer_pop(Sched *s) {
-    s->timers.v[0] = s->timers.v[--s->timers.n];
-    size_t i = 0;
-    for (;;) {
-        size_t l = 2 * i + 1, r = l + 1, m = i;
-        if (l < s->timers.n && s->timers.v[l].at < s->timers.v[m].at) m = l;
-        if (r < s->timers.n && s->timers.v[r].at < s->timers.v[m].at) m = r;
-        if (m == i) break;
-        Timer tmp = s->timers.v[m];
-        s->timers.v[m] = s->timers.v[i];
-        s->timers.v[i] = tmp;
-        i = m;
+/* The entry of p, which is locked, goes; or moves to a later time, at. */
+static void timer_move(Sched *s, Process *p, uint64_t at) {
+    if (!p->timer_at) return;
+    plat_mutex_lock(s->lock);
+    size_t i = p->timer_slot;
+    if (at) {
+        s->timers.v[i].at = at;
+        timer_down(s, i);
+    } else {
+        Timer last = s->timers.v[--s->timers.n];
+        if (i < s->timers.n) {
+            timer_set(s, i, last);
+            timer_down(s, i);
+            timer_up(s, last.p->timer_slot);
+        }
     }
+    p->timer_at = at;
+    timers_changed(s);
+    plat_mutex_unlock(s->lock);
 }
 
-/* Wake every process whose timer has expired and drop stale entries at the
- * top. Returns the earliest pending wake time, or 0 if there are no timers. */
-static uint64_t timers_service(Sched *s, uint64_t now) {
+/* Wake every process whose time has come, and tidy the top of the heap, until
+ * what is there is still to come: the entry of a process that waits until
+ * then, or of one that runs, and is likely to wait again. (That of one that
+ * waits without a timeout goes: idle() must see that nothing will wake it.) */
+static void timers_service(Sched *s, uint64_t now) {
     for (;;) {
         plat_mutex_lock(s->lock);
         if (!s->timers.n) {
             plat_mutex_unlock(s->lock);
-            return 0;
+            return;
         }
         Timer t = s->timers.v[0];
         plat_mutex_unlock(s->lock);
         Process *p = pin(s, t.pid);
-        /* wake_at and deadline_set are only read once the process is not running */
-        bool live = p &&
-                    (p->state == PROC_SLEEPING || (p->state == PROC_WAITING && p->deadline_set) ||
-                     (p->state == PROC_IOWAIT && p->fdwait.deadline)) &&
-                    p->wake_at == t.at;
-        if (live && t.at > now) {
+        if (!p) continue; /* it has just ended: its entry went first */
+        if (p->timer_at != t.at) { /* it has just moved */
             plat_unlock(p->lock);
-            return t.at;
+            continue;
         }
-        plat_mutex_lock(s->lock);
-        if (s->timers.n && s->timers.v[0].at == t.at && s->timers.v[0].pid == t.pid) timer_pop(s);
-        timers_changed(s);
-        plat_mutex_unlock(s->lock);
-        bool io = live && p->state == PROC_IOWAIT;
+        /* wake_at and deadline_set are only read once the process is not running */
+        bool waits = p->state == PROC_SLEEPING || (p->state == PROC_WAITING && p->deadline_set) ||
+                     (p->state == PROC_IOWAIT && p->fdwait.deadline);
+        bool runs = p->state == PROC_RUNNING || p->state == PROC_READY;
+        if (t.at > now && (runs || (waits && p->wake_at == t.at))) {
+            plat_unlock(p->lock);
+            return;
+        }
+        bool wake = waits && p->wake_at <= now, io = wake && p->state == PROC_IOWAIT;
+        timer_move(s, p, waits && !wake ? p->wake_at : 0);
         if (io) p->fdwait.timed_out = true; /* an I/O timeout: the native runs again and reports it */
-        if (live) ready_locked(s, p);       /* recvt re-executes and sees that its deadline passed */
+        if (wake) ready_locked(s, p);       /* recvt re-executes and sees that its deadline passed */
         if (io) s->io_waiting--;            /* only once it is queued: see idle() */
-        if (p) plat_unlock(p->lock);
+        plat_unlock(p->lock);
     }
 }
+
+uint64_t sched_timers_most(const VM *vm) { return vm->sched ? vm->sched->timers_most : 0; }
 
 /* ---- wall-clock deadlines (quota 6) -------------------------------------------------
  *
@@ -1024,6 +1076,7 @@ static void finish(Sched *s, Process *p, bool failed) {
     proc_write_line_out(p); /* (it is not running: this thread may) */
     plat_lock(p->lock);
     p->state = failed ? PROC_FAILED : PROC_DONE;
+    timer_move(s, p, 0); /* (before it is freed: the timers hold it) */
     PidVec links = p->links, mons = p->monitors, rlinks = p->rlinks, rmons = p->rmonitors, busy = p->busy_senders;
     memset(&p->busy_senders, 0, sizeof p->busy_senders);
     memset(&p->links, 0, sizeof p->links);
@@ -2288,6 +2341,15 @@ uint64_t sched_slices(const VM *vm) {
     return total;
 }
 
+uint64_t sched_straight(const VM *vm) {
+    uint64_t total = 0;
+    const Sched *s = vm->sched;
+    if (s)
+        for (int i = 0; i < s->nworkers; i++)
+            total += atomic_load_explicit(&s->workers[i]->straight, memory_order_relaxed);
+    return total;
+}
+
 bool sched_fast_continue(const Process *p) {
     Worker *w = tls_worker;
     if (!w || w->current != p || p->cb_base || w->run_streak >= 64) return false;
@@ -2297,11 +2359,19 @@ bool sched_fast_continue(const Process *p) {
         atomic_load_explicit(&s->stw, memory_order_relaxed) ||
         atomic_load_explicit(&w->qlen_hint, memory_order_relaxed) ||
         atomic_load_explicit(&p->kill_req, memory_order_relaxed) ||
-        atomic_load_explicit(&s->next_timer, memory_order_relaxed) ||
-        atomic_load_explicit(&s->io_waiting, memory_order_relaxed) ||
         (w->id == 0 && vm->poll) || vm->stopped)
         return false;
+    /* What worker_loop sees to between slices, if it is time for it: a timer,
+     * or a look in the poller when nobody waits there. */
+    uint64_t timer = atomic_load_explicit(&s->next_timer, memory_order_relaxed);
+    bool look = atomic_load_explicit(&s->io_waiting, memory_order_relaxed) &&
+                !atomic_load_explicit(&s->in_poller, memory_order_relaxed);
+    if (timer || look) {
+        uint64_t now = plat_now_ns();
+        if ((timer && timer <= now) || (look && now - w->last_io >= IO_CHECK_NS)) return false;
+    }
     w->run_streak++;
+    atomic_store_explicit(&w->straight, atomic_load_explicit(&w->straight, memory_order_relaxed) + 1, memory_order_relaxed);
     atomic_store_explicit(&w->slices, atomic_load_explicit(&w->slices, memory_order_relaxed) + 1, memory_order_relaxed);
     return true;
 }
@@ -2532,7 +2602,7 @@ void sched_free(VM *vm) {
         free(w->frag);
         free(w->q);
         plat_lock_free(w->qlock);
-        free(w);
+        xfree_line(w);
     }
     free(s->workers);
     for (unsigned i = 0; i < PT_STRIPES; i++) plat_lock_free(s->stripes[i]);

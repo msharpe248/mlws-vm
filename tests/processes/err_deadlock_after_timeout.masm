@@ -1,0 +1,17 @@
+; Every process waits with no timeout, though each has waited with a long one
+; before, which a message ended: the timers left from those waits wake nobody,
+; so this is a deadlock at once, not in ten minutes.
+; expect-error: E_DEADLOCK
+.func waiter(i64 parent)
+    recvt I1, 600000, 1f
+    send parent, 1
+1:  recv I1
+    ret
+.endf
+.func main
+    spawn waiter (PID) -> (I0)
+    send I0, 1
+    recvt I1, 600000, 1f
+1:  recv I1
+    ret 0
+.endf

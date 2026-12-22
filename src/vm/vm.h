@@ -646,6 +646,7 @@ struct Process {
     VEC(Obj *) remset;  /* old objects that may hold young ones (written since the last collection) */
     uint64_t old_bytes, next_major, gc_majors;
     uint64_t nursery;   /* what is allocated between minor collections: from --gc-min, doubled while too much survives */
+    uint64_t root_bytes; /* about what the last collection read to mark the roots (mark_roots) */
     bool gc_major_req, gc_verifying;
     Obj *gc_parent;     /* gc_verify: the object being scanned */
     Obj *exception; /* being thrown or just caught (a GC root) */
@@ -690,6 +691,8 @@ struct Process {
     bool busy_sleep;             /* [L] sleeping for it (SLICE_BUSY) */
     struct Process *pending_spawn; /* child being set up by spawn (freed if that traps) */
     uint64_t quota[QUOTA__COUNT]; /* the mailbox quota is [L] */
+    uint64_t timer_at;            /* [L] its entry's time in the scheduler's timers, or 0: none */
+    uint32_t timer_slot;          /* that entry's place (under the scheduler's lock) */
     uint32_t dl_slot;             /* its place in the scheduler's deadlines + 1, or 0 (under its dl_lock) */
     /* native calls (extapi.c) */
     const NativeDef *cur_native; /* the foreign native being called */
@@ -733,6 +736,10 @@ struct Process {
     uint32_t bump_line;          /* the line of bump_chunk to look for the next hole from */
     VEC(struct Chunk *) recycle; /* the chunks with free lines, in the order to allocate into them */
     size_t recycle_i;            /* the next one: those before it were allocated into since the last collection */
+    unsigned char *over, *over_end; /* the hole that larger objects go to when they do not fit: next byte, end */
+    struct Chunk *over_chunk;    /* the chunk holding it, or NULL */
+    uint32_t over_line;          /* the line of it to look for the next from */
+    struct Chunk *blocks;        /* messages' blocks adopted since the last collection */
     struct Chunk *chunks;
     uint32_t chunk_next;         /* the size of the next chunk */
     uint64_t chunk_bytes;        /* the chunks' total size */
@@ -741,7 +748,7 @@ struct Process {
     uint64_t gc_allocated0;      /* objects_allocated at the last collection */
     uint64_t old_count;          /* the objects that survived a collection */
     uint64_t gc_live, gc_live_bytes, gc_kept_bytes; /* counted by marking: objects, their bytes, young plain bytes */
-    void *buf_free[16];          /* the same for objects' own buffers (a list's storage) */
+    void *buf_free[28];          /* the same for objects' own buffers (a list's storage) */
     struct Chunk *bchunks;
     uint32_t bchunk_next;
     uint64_t rng[4];             /* std.random's generator (util.c) */
@@ -939,6 +946,8 @@ void sched_start(VM *vm, Process *p); /* publish a new process and make it ready
  * stops it (returns true; call again to resume). */
 bool sched_run(VM *vm, Process *main);
 uint64_t sched_slices(const VM *vm); /* total time slices across all workers */
+uint64_t sched_straight(const VM *vm); /* those that went straight on into the next (sched_fast_continue) */
+uint64_t sched_timers_most(const VM *vm); /* the most timers at once */
 bool sched_fast_continue(const Process *p); /* true: worker may stay on p for another slice */
 void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag);
 void sched_take_inbox(Process *p); /* move delivered messages into p's mailbox */

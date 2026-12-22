@@ -1,0 +1,13 @@
+; What a native does counts against its process's instructions: a regular
+; expression's search its steps, list.sort the instructions of its comparator.
+; A native cannot be preempted, so it may use more than its time slice had
+; left; that counts too, and an instruction quota ends the process at the same
+; pass of its loop with the JIT as without it (tests/processes/native_quota.masm),
+; however long the slices are: the machine code runs a native by its handler,
+; and takes what it used from the slice (src/vm/jit.inc, jit_step).
+; option: --jit all
+; option: --slice 7
+; no-opt: the quota counts the instructions as written
+; expect-stdout: E_QUOTA after searches: 154
+; expect-stdout: E_QUOTA after sorts: 999
+.include "../processes/_native_quota/body.inc"

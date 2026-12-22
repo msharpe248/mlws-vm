@@ -1,0 +1,97 @@
+; base64.encode and base64.decode of every length up to 100 and every byte
+; value, against the same written out here, six bits at a time; and decoding
+; text with whitespace at any place, and with one character that is wrong at
+; any place, which is an error that names its offset. (They take three bytes,
+; or four characters, at a time: src/native/util.c.)
+.include "std/test.inc"
+
+; b in base64, padded unless url.
+.func slowly(ref b, i64 url) -> ref
+    mov R1, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    bz url, 1f
+    mov R1, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+1:  bufnew R2, 0
+    len I1, b
+    mov I2, 0                          ; the bits held
+    mov I3, 0                          ; and how many
+    mov I4, 0
+2:  bge I4, I1, 4f
+    mov I5, b[I4]
+    shl I2, 8
+    or I2, I5
+    add I3, 8
+3:  blt I3, 6, 5f
+    sub I3, 6
+    shr I6, I2, I3
+    and I6, 63
+    mov I7, R1[I6]
+    bufpush R2, I7
+    jmp 3b
+5:  inc I4
+    jmp 2b
+4:  bz I3, 6f
+    sub I6, 6, I3
+    shl I6, I2, I6
+    and I6, 63
+    mov I7, R1[I6]
+    bufpush R2, I7
+6:  bnz url, 8f
+7:  len I6, R2
+    and I6, 3
+    bz I6, 8f
+    bufpush R2, '='
+    jmp 7b
+8:  ret R2
+.endf
+
+.func main
+    mov I0, 0                          ; the length
+1:  bufnew R0, I0
+    mov I1, 0
+2:  bge I1, I0, 3f
+    mul I2, I1, 37
+    mul I3, I0, 11
+    add I2, I3
+    and I2, 255
+    mov R0[I1], I2
+    inc I1
+    jmp 2b
+3:  mov I4, 0                          ; either alphabet
+4:  call slowly (R0, I4) -> (R1)
+    ncall "base64.encode" (R0, I4) -> (R2)
+    strcmp I5, R1, R2
+    ASSERT_EQ I5, 0
+    ncall "base64.decode" (R2) -> (R3)
+    strcmp I5, R3, R0
+    ASSERT_EQ I5, 0
+    len I5, R3
+    ASSERT_EQ I5, I0
+    ; a line end somewhere, and then something wrong there
+    len I6, R2
+    rem I7, I0, 9
+    bgt I7, I6, 6f
+    substr R4, R2, 0, I7
+    sub I8, I6, I7
+    substr R5, R2, I7, I8
+    strcat R6, R4, "\r\n ", R5
+    ncall "base64.decode" (R6) -> (R3)
+    strcmp I5, R3, R0
+    ASSERT_EQ I5, 0
+    strcat R6, R4, "*", R5
+.try h
+    ncall "base64.decode" (R6) -> (R3)
+.endtry
+    FAIL "a * was decoded"
+h:  catch R7
+    strcmp I5, R7->Error.code, "E_PARSE"
+    ASSERT_EQ I5, 0
+    tostr R8, I7
+    strcat R8, "base64.decode: unexpected '*' at offset ", R8
+    strcmp I5, R7->Error.message, R8
+    ASSERT_EQ I5, 0
+6:  inc I4
+    blt I4, 2, 4b
+    inc I0
+    ble I0, 100, 1b
+    ret 0
+.endf

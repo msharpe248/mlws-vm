@@ -317,7 +317,7 @@ static MLWS_NOINLINE QCC int h_slice(QPARAMS) {
 Since every handler tail-called the next, there is no chain of C frames to
 unwind: the value returned goes straight back to `run_loop`'s caller,
 `interp_run`, and from there to the scheduler, which runs another process.
-If no other process, timer or I/O is waiting for the thread, and nothing is
+If no other process, no timer that is due and no I/O is waiting for the thread, and nothing is
 due in this process (a collection, a kill), `sched_fast_continue` lets the
 slice's end start the next slice in place instead, up to 64 times in a row
 (chapter 7).

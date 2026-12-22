@@ -208,6 +208,81 @@ by `vec.cosine_rows`:
 The natives keep 8 partial sums, which the compilers put in vector registers:
 NEON's on the M5, and SSE2's on x86-64, whose baseline has no wider ones.
 
+### Regular expressions
+
+`regex.find_all` over 520 KB of log-like lines, in nanoseconds per byte on the
+M5, against CPython's `re` (a backtracking matcher in C):
+
+| Pattern | MLWSVM | Python |
+|---|---|---|
+| `zebra` (not there) | 0.05 | 0.14 |
+| `lazy` | 0.19 | 0.39 |
+| `lazy`, ignoring case | 0.67 | 3.7 |
+| `[0-9]{4}-[0-9]{2}-[0-9]{2}` | 1.1 | 7.3 |
+| `\w+@\w+\.\w+` | 2.1 | 17 |
+| `(\w+)@(\w+)\.(\w+)` | 3.2 | 25 |
+| `\bfox\b` | 0.43 | 8.7 |
+| `fox\|dog\|cat\|user` | 1.5 | 3.7 |
+| `\w+` (a match in every 6 bytes) | 6.6 | 16 |
+| `^The.*$`, by lines | 0.84 | 0.58 |
+
+The Pike VM alone takes 10 to 40. What makes the difference
+(`src/core/regex.c`):
+
+* **Bytes no match can start with are skipped**: a fixed beginning is found by
+  `memchr` for its rarest byte, and otherwise a table says of each byte
+  whether it can start one.
+* **A DFA, built as it is needed**, looks up what each character leads to. It
+  finds a match's end and, by watching which thread is first, most often its
+  start, so most searches without groups need nothing else.
+* **A backtracker with a bit for each place it has been** finds the groups in
+  the span the DFA found, and does short texts alone:
+  `^(\d+)-(\d+)-(\d+)$` on a date takes 104 ns with a list of the groups' text
+  (Python 166).
+* **The Pike VM** is left with long spans and patterns of very many states.
+
+### Numbers and JSON as text
+
+On the M5, in nanoseconds; a record is `{"id":17,"name":"user number 17",
+"price":0.17,"city":"San Francisco"}`, in a list of 20,000:
+
+| | MLWSVM | Python | Node |
+|---|---|---|---|
+| `tostr` of an integer | 7 | | |
+| `tostr` of a float | 28 | | |
+| `json.stringify`, a record | 94 | 342 | 98 |
+| `json.parse`, a record | 129 | 340 | 128 |
+
+A float's shortest digits come from integer multiplications by a table of powers
+of ten (Schubfach, `src/core/decimal.c`), with no trial and error; reading one of at
+most 15 digits or so is one exact multiplication or division. JSON strings are
+scanned and copied eight bytes at a time, and an object's keys, the same ones
+from record to record, are made (and hashed) once.
+
+### Sorting, hashes and base64
+
+`list.sort` with no comparator looks at the elements first. Numbers of one type
+are sorted as 64-bit words whose unsigned order is theirs, a byte at a time
+(a radix sort, which skips the bytes that all of them share). Strings are sorted
+by merging, on their first eight bytes as a number, and the rest only if those are
+equal. A list that is in order already takes one look, with a comparator too, as
+does one in falling order. SHA-256 uses the processor's instructions for it
+(arm64's, and x86-64's SHA extensions if it has them), CRC-32 those of arm64,
+and tables for eight bytes at a time elsewhere. On the M5, in ns for each
+element of 100,000, or for each byte:
+
+| | ns | by general code |
+|---|---|---|
+| `list.sort` of integers below 2^32 | 4 | 77 |
+| of integers of any size | 6 | 77 |
+| of floats | 7 | 107 |
+| of strings of up to 10 digits | 60 | 169 |
+| of integers, with a comparator | 303 | 466 |
+| of integers in order, with a comparator | 22 | 277 |
+| `hash.crc32` | 0.09 | 1.65 |
+| `hash.sha256` | 0.30 | 2.33 |
+| `base64.encode`, `base64.decode` | 0.29, 0.33 | 2.34, 1.86 |
+
 ### Between nodes
 
 `bench/nodes/run.sh` runs two VMs on one machine, connected over TCP on the
@@ -367,7 +442,12 @@ it measured faster.
    ninth: `mnew`, and `mset` and `mhas` of a key in a register or a string
    constant, and bytes of raw memory at a register index, loaded, stored and
    branched on (`mov.u8 I0, P0{I1}`, `bnz.u8 P0{I1}, L`), which took
-   70% off `sieve` on all three machines.
+   70% off `sieve` on all three machines. A tenth, the scalar instructions
+   left: `min`, `max`, division by a register, one-operand integer
+   arithmetic, roundings, `fma`, `cvt.i64.f64`, `i64` compares into a
+   register, `i32` arithmetic and branches, `sel`, `strcmp`, `lpop`, and typed
+   loads and stores of raw memory at any offset. Each took 7 to 11 ns on the
+   M5, and takes 1 to 3, or less than 1 with the JIT.
    The profiler lists the
    instructions that still run generically, which is how these were chosen. A
    shape qualifies only when its generic semantics are trivially the same: no
@@ -487,6 +567,8 @@ unsigned compares, `INT64_MIN / -1`, mixed-bank calls, and results written to
 memory. `tests/perf/quickened_slots.masm` checks every fallback of the field,
 element, null-test and closure-call forms, and `tests/perf/quickened_dynamic.masm`
 those of the forms for compiled dynamically typed code.
+`tests/arith/typed_forms.masm` runs each scalar and raw-memory form next to
+the same instruction on the general path, at every pair of 21 edge values.
 
 [TARGETING.md §12](TARGETING.md#12-what-runs-fastest) tells compilers which
 shapes are fast.
@@ -510,7 +592,7 @@ stack costs proportionally more.
 
 ### The small-object allocator
 
-Every object up to 256 bytes comes from its process's own chunks, by bumping
+Every object up to 2 KiB comes from its process's own chunks, by bumping
 a pointer:
 
 * **Allocation** takes the next bytes of the current hole, a run of 128-byte
@@ -529,7 +611,7 @@ a pointer:
   this replaced.
 * **The dead are never visited.** A collection marks what survives and the
   lines it lies on; every other line is free for the next cycle. Only the
-  objects that own memory besides themselves (byte buffers, maps, lists
+  objects that own memory besides themselves (lists, maps and byte buffers
   whose storage is a buffer, coroutines, foreign handles) are on lists of
   their own, which a collection walks to free what the dead ones own. With
   nothing kept, a program that allocates 1.6 GB spends 1.4 ms in 20,833
@@ -538,8 +620,15 @@ a pointer:
   A list made with a capacity of up to 24 has it inside its own allocation, so
   `lnew R0, 4` is one allocation; any other list, or one that outgrows that,
   has a buffer, carved from separate chunks with a free list per size class
-  while it is small (up to 28 values), so making or growing a short list
-  calls no `malloc` either.
+  while it is small (up to 1 KiB, 113 values), so making or growing a short
+  list calls no `malloc` either. Nor does a map of up to 32 entries, or a byte
+  buffer of up to 1 KiB: a map of two keys is made in 22 ns on the M5, and took
+  32 when its table came from `malloc`.
+* **Larger objects**, of 256 bytes to 2 KiB, bump through a hole of their own
+  when the current one is too short for them. At first they took only chunks
+  with nothing in them: with one object kept at each collection no chunk was
+  ever empty, and a program holding 300 KB came to have 517 MB of chunks. A
+  hole that fits is enough, and it has 0.6.
 * **Chunks** start at 1 KiB and double up to 64 KiB, so ten thousand small
   processes stay small. Lines are 128 bytes: 64-byte lines made more, smaller
   holes and more refills, and 256-byte lines gained no more than noise. The
@@ -555,8 +644,8 @@ a pointer:
   allocated. Coroutines' data stacks are allocated the same way, at first use.
   With the stacks allocated up front, the same process took 23 KB.
 * **No sharing.** A process's objects never move to another heap: messages are
-  copied, and only the copies (built in a scratch heap that uses `malloc`) are
-  adopted by the receiver. So a process's chunks are simply freed with it. The
+  copied, and only the copies, in a block made for them, are adopted by the
+  receiver. So a process's chunks are simply freed with it. The
   object header records which allocator an object came from.
 
 `MLWSVM_NO_SLABS=1` uses `malloc` for every object instead, for comparisons:
@@ -628,6 +717,12 @@ mailbox, up to 4% against no generations.
   of the old objects a minor collection had to rescan (a large map written
   now and then is rescanned whole), up to the old generation's size, so such
   a program is rescanned no more often than the whole heap was once.
+* **Many roots make collections rarer.** Every collection reads all the
+  roots, so at least as many bytes are allocated between two as the last one
+  read. A short-lived struct costs 3 ns on the M5 under a deep call stack or
+  beside 8 MB of globals, as with neither, and 10 ns with 200,000 messages
+  waiting; collected every 64 KB, it would cost 49, 119 and 85 ns. The global segment's tags are
+  searched for references many bytes at a time.
 * **The write barrier.** A store of a reference into an existing object
   checks the object first (most stores are into young ones) and then the
   value: a young value into an old object not yet remembered remembers it.
@@ -681,9 +776,18 @@ design is in [ABI.md](ABI.md) §1.1 and at the top of `src/vm/sched.c`. In short
   spinning threads). A process spawning a million processes that each wait
   for a message, then waking them all, takes 0.9 s on one thread and 1.7 s on
   18; with a signal for every ready process it took 6.5 s on 18.
+* **A cache line each.** Every lock and every worker has 128 bytes to itself.
+  Small blocks from `malloc` lie side by side, so without that two processes'
+  locks are often on one line, and threads that share nothing wait for each
+  other's caches: twelve pairs of processes exchanging 100,000 messages each
+  way take 47 ms on 12 threads, and took 170 with the locks side by side.
 * **Heaps are never shared.** A sender copies a message into a detached block of
   objects; the receiver links the block into its own heap on its own thread. The
-  collector needs no locks. A string of 4 KiB or more is the exception: it leaves
+  collector needs no locks. All the small objects of a message are in one
+  allocation, whatever their number ([DESIGN.md §14](DESIGN.md#14-messages)). On
+  the M5, sending and receiving a list of 100 integers takes 0.13 µs, a map of 20
+  strings 0.32 and a chain of 100 lists 1.15; with an allocation for each object
+  they took 0.30, 0.55 and 2.5. A string of 4 KiB or more is the exception: it leaves
   every heap and goes by reference, so sending one costs the same at any size, with
   a count touched only as a heap gains or loses it: about 80 ns a send on the M5,
   whether the string is 5 KB, 1 MB or 20 MB.
@@ -693,11 +797,16 @@ design is in [ABI.md](ABI.md) §1.1 and at the top of `src/vm/sched.c`. In short
   matter in message-heavy code, where a slice may be only a few instructions
   long: with three clock reads per slice and plain mutexes, `pingpong` took
   twice as long. A slice that is used up, when nothing else wants its
-  worker (no other process in its queue, no timer, no process waiting for
-  I/O, no stop of the world, nothing due in the process itself), goes
+  worker (no other process in its queue, no timer that is due, no descriptor
+  to look at, no stop of the world, nothing due in the process itself), goes
   straight on into the next, up to 64 in a row, after a handful of relaxed
-  atomic loads. Each worker counts its slices itself, so they share no
-  counter.
+  atomic loads, and a clock read if there is any timer. Each worker counts its
+  slices itself, so they share no counter. `--stats` shows how many went
+  straight on.
+* **One timer for each process.** A wait that a message ends leaves its timer
+  where it is, for the next wait to use ([DESIGN.md §13.4](DESIGN.md#134-timers)).
+  With an entry for each wait, a million round trips with ten-minute timeouts
+  held 32 MB of them (a peak of 36 MB, and 4 MB now), and took 6% longer.
 
 `parallel` on the Mac with different thread counts (best of six):
 

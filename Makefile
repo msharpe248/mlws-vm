@@ -3,6 +3,7 @@
 #
 #   make              build ./mlwsvm
 #   make test         run the assembly test suite and the examples
+#   make check-unit   test in C what no program can see (tests/unit/unit.c); check-tools runs it too
 #   make check-tools  smoke-test --monitor, top, --profile and --trace
 #   make check-gc     run the tests with a garbage collection at every allocation, and with
 #                     each minor collection checked against a walk of the whole heap
@@ -94,7 +95,7 @@ DL_LIBS := -lws2_32 -lbcrypt
 endif
 OBJ := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/gen/dashboard.o $(BUILD)/gen/debugger.o
 
-.PHONY: check-fuzz check-regex release-check check-jit check-opt all test test-ext test-libs check-gc check-tools check-asan check-tsan check-switch check-loop check-poison check-bindgen bench docs unicode clean lib embed-example check-embed
+.PHONY: check-unit check-fuzz check-regex release-check check-jit check-opt all test test-ext test-libs check-gc check-tools check-asan check-tsan check-switch check-loop check-poison check-bindgen bench docs unicode clean lib embed-example check-embed
 
 all: $(BIN)
 
@@ -211,7 +212,13 @@ check-regex: $(BIN)
 	@if command -v python3 >/dev/null 2>&1; then python3 -I tests/text/_regex/compare.py ./$(BIN); \
 	else echo "check-regex: skipped (no python3)"; fi
 
-check-tools: $(BIN)
+# What no program can see from inside, in C against the VM's own functions.
+$(BUILD)/unit$(EXE): tests/unit/unit.c $(BUILD)/libmlwsvm.a
+	$(CC) $(WARN) $(CFLAGS) $(LDFLAGS) -o $@ $< $(BUILD)/libmlwsvm.a $(LIB_LIBS)
+check-unit: $(BUILD)/unit$(EXE)
+	./$(BUILD)/unit$(EXE)
+
+check-tools: $(BIN) check-unit
 	sh tests/tools/check_tools.sh ./$(BIN)
 
 # Generate bindings for tests/_bindgen/libc.h (needs clang), compare them with

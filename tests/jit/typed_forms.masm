@@ -1,0 +1,38 @@
+; Fast forms for what ran on the general path: min and max, division by a
+; register, one-operand integer arithmetic, compares into a register, i32
+; arithmetic and branches, sel, floor and the other roundings, fma,
+; cvt.i64.f64, strcmp, lpop, and typed loads and stores of raw memory. Each
+; must do what the general path does. They are compared at the edges (INT64_MIN,
+; past an i32's range, NaN, -0.0, 2^63, halves, unaligned addresses), and each
+; trap is raised where it should be: division by 0 in tests/arith/div_zero.masm,
+; the first byte past a block here, with nothing stored.
+; This is tests/arith/typed_forms.masm with the JIT, which must compile each
+; form (expect-jit; an x86-64 processor may lack some of the last four's).
+; option: --jit all
+; no-opt: expect-jit counts the instructions as written
+; expect-jit: compiled ints 232
+; expect-jit: compiled narrow 244
+; expect-jit: compiled select 42
+; expect-jit: compiled raw_forms 172
+; expect-jit: compiled load8 2
+; expect-jit: compiled load4 2
+; expect-jit: compiled load1 2
+; expect-jit: compiled loadk 2
+; expect-jit: compiled store8 2
+; expect-jit: compiled pop_i 2
+; expect-jit: compiled pop_f 2
+; expect-jit: compiled pop_r 2
+; expect-jit: compiled order 2
+; expect-jit: compiled pick_r 5
+; expect-jit: compiled counts 14 arm64
+; expect-jit: compiled floats 129 arm64
+; expect-jit: compiled rounds 24 arm64
+; expect-jit: compiled fused 36 arm64
+; expect-jit: hoisted scan 1 arm64
+; expect-stdout: comparisons 47722
+; expect-stdout: raw comparisons 500
+; expect-stdout: strcmp -1 1 0 -1 1 0 -1 -1 1 1 0 E_NULL E_TYPE
+; expect-stdout: lpop 7 6 E_TYPE 3 s 2.5 1 E_BOUNDS E_NULL E_TYPE
+; expect-stdout: raw 1 12884901888 E_BOUNDS E_BOUNDS E_BOUNDS E_BOUNDS E_BOUNDS E_BOUNDS 3 E_BOUNDS 0 E_BOUNDS 1 2 E_BOUNDS E_BOUNDS 3 16 3 E_UAF E_NULL 77
+; expect-stdout: sel.r s yes s yes t t null no
+.include "../arith/_typed_forms/body.inc"
