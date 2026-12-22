@@ -823,8 +823,9 @@ static JIT_CC JitStep jit_step(Ctx *c, const Insn *in, uint32_t left) {
     int st = qhandlers[x](c, in, 0, c->I, c->F, c->R);
 #endif
     c->stepping = false;
-    c->ibase = ib;
-    uint64_t nl = p->insns <= ib ? ib - p->insns : 0;
+    /* A native may have used more than the slice had: it ends, and all of it counts. */
+    c->ibase = p->insns <= ib ? ib : p->insns;
+    uint64_t nl = c->ibase - p->insns;
     if (st != SLICE_YIELD) { /* done, blocked, failed, ...: as the handler says */
         c->jnext = NULL, c->jstatus = st;
         return (JitStep){NULL, nl};

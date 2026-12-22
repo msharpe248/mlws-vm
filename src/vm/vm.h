@@ -646,6 +646,7 @@ struct Process {
     VEC(Obj *) remset;  /* old objects that may hold young ones (written since the last collection) */
     uint64_t old_bytes, next_major, gc_majors;
     uint64_t nursery;   /* what is allocated between minor collections: from --gc-min, doubled while too much survives */
+    uint64_t root_bytes; /* about what the last collection read to mark the roots (mark_roots) */
     bool gc_major_req, gc_verifying;
     Obj *gc_parent;     /* gc_verify: the object being scanned */
     Obj *exception; /* being thrown or just caught (a GC root) */

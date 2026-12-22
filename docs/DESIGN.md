@@ -945,7 +945,9 @@ offset goes in the call's `Insn.target` (calls have no label, so it is
 otherwise 0): a return reads it from its frame's `ret_insn`, and 0 means the
 interpreter returns. A stepped instruction calls `jit_step`, which runs its
 handler with no slice left (so the handler stops after it, as at a slice's
-end) and returns the machine code of wherever the frame now is.
+end) and returns the machine code of wherever the frame now is. A native may
+have run or charged instructions of its own (a comparator, a search's steps):
+they come out of the slice, and all count even past its end.
 
 A closure call's quickened plan (`QPlan`, which `Insn.k` points to) has a
 `seen` field: the function the call site called last, written by the
@@ -1305,6 +1307,10 @@ near, or `gc.collect` asked for the whole heap (*major*).
   minimum (`--gc-min`, 64 KiB), doubled (up to 16 MiB) while a minor
   collection promotes more than an eighth of it, and grown to the size of
   the old objects a minor collection rescanned (up to the old generation's);
+* or, if that is more, what the last collection read to mark the roots
+  (`Process.root_bytes`, counted up to 16 MiB): every collection reads all of
+  them, so a deep call stack, a long mailbox or a large global segment makes
+  collections rarer, for as long as it is there;
 * with a heap quota, no more than three quarters of it, but always room for
   an eighth more than the live data, so a process near its quota collects a
   few times and then gets `E_QUOTA`, rather than collecting at every
@@ -1615,7 +1621,8 @@ table stripe  →  one process  →  a run queue | the scheduler lock | vm->lock
 ```
 
 No thread ever holds two process locks. Short critical sections use a
-`PlatLock` (`os_unfair_lock` on macOS, otherwise a `pthread` mutex); the
+`PlatLock` (`os_unfair_lock` on macOS, otherwise a `pthread` mutex), each on a
+cache line of its own, as each `Worker` is (`xalloc_line`); the
 scheduler and I/O pool use a `PlatMutex` with condition variables.
 
 **What is locked.** A running process touches only its own state, so the
@@ -2695,6 +2702,7 @@ with `_` hold helper modules.
 | `make check-poison` | New register windows filled with garbage: registers read before they are written but not cleared |
 | `make check-switch`, `check-loop` | The fallback dispatch builds |
 | a build without libffi | The FFI's tests are skipped cleanly |
+| `make check-unit` | What no program can see, in C against the VM's own functions (`tests/unit/unit.c`); also part of `check-tools` |
 | `make check-tools` | The monitor, `top`, the profiler, the tracer, `.loc`, the module cache, archives, and the optimizer's round trips and reports |
 | `make check-embed`, `check-bindgen` | The embedding library and its example host, and generated bindings |
 

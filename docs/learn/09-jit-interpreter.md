@@ -274,7 +274,10 @@ handler does its instruction and stops, as it would at a slice's end. Then
 it looks at where the frame is now (the next instruction, a branch's target,
 or a callee) and returns that place's machine code. A stepped instruction is
 a block of its own, so the registers are in the window when its handler
-reads them. A step costs only about 5 ns more than the handler alone.
+reads them. A step costs only about 5 ns more than the handler alone. The
+handler must stop even when its instruction used some of the slice itself, as
+`list.sort` does by calling a comparator: `Ctx.stepping` tells it so, and
+`jit_step` works out what is left of the slice from `Process.insns`.
 
 ## Worked example
 

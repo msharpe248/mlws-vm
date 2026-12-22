@@ -130,7 +130,7 @@ static Process *frag_new(VM *vm) {
 }
 
 static Worker *worker_new(VM *vm, int id) {
-    Worker *w = xcalloc(1, sizeof *w);
+    Worker *w = xalloc_line(sizeof *w); /* (other threads read its queue; its neighbours are other workers) */
     w->vm = vm;
     w->id = id;
     w->qlock = plat_lock_new();
@@ -2532,7 +2532,7 @@ void sched_free(VM *vm) {
         free(w->frag);
         free(w->q);
         plat_lock_free(w->qlock);
-        free(w);
+        xfree_line(w);
     }
     free(s->workers);
     for (unsigned i = 0; i < PT_STRIPES; i++) plat_lock_free(s->stripes[i]);

@@ -57,6 +57,12 @@ static inline void word_le(void *w) {
 void *xmalloc(size_t n);
 void *xcalloc(size_t n, size_t sz);
 void *xrealloc(void *p, size_t n);
+/* n zeroed bytes alone on their cache lines (the longest a supported CPU has),
+ * for what several threads write: a lock beside another one costs both their
+ * threads a cache miss at each use. Freed by xfree_line. */
+#define CACHE_LINE 128
+void *xalloc_line(size_t n);
+void xfree_line(void *p);
 char *xstrdup(const char *s);
 char *xstrndup(const char *s, size_t n);
 

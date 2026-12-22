@@ -6,6 +6,9 @@
 
 #include <math.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <malloc.h> /* _aligned_malloc */
+#endif
 #if defined(_WIN32) && !defined(S_ISREG)
 #define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
 #endif
@@ -31,6 +34,26 @@ void *xrealloc(void *p, size_t n) {
     p = realloc(p, n ? n : 1);
     if (!p) oom();
     return p;
+}
+
+void *xalloc_line(size_t n) {
+    void *p = NULL;
+    n = (n + CACHE_LINE - 1) & ~(size_t)(CACHE_LINE - 1);
+#ifdef _WIN32
+    p = _aligned_malloc(n, CACHE_LINE);
+#else
+    if (posix_memalign(&p, CACHE_LINE, n)) p = NULL;
+#endif
+    if (!p) oom();
+    return memset(p, 0, n);
+}
+
+void xfree_line(void *p) {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    free(p);
+#endif
 }
 
 char *xstrdup(const char *s) { return xstrndup(s, strlen(s)); }

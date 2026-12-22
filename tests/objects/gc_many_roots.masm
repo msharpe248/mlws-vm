@@ -1,0 +1,116 @@
+; Every collection reads all the roots, so one that has many (a deep call
+; stack, a long mailbox, a large global segment) is not made after every
+; 64 KB, the young generation's start, but after about as many bytes as the
+; roots took to read (src/heap/gc.c, gc_threshold). Here the same garbage is
+; made with few roots and with each kind of many, and the collections are
+; counted (gc.collections): the 600 of 64 KB that it would take become 100 or
+; fewer. What the roots hold must survive: each frame's string, each message,
+; and the global's.
+;
+; Once the roots are few again, so is the garbage between collections: the
+; third count is the first again (within a few).
+;
+; Under GC stress or GC_VERIFY, collections come often on purpose, and the
+; counts say nothing: then only what survives is checked.
+.include "std/test.inc"
+
+big:    .zero 4000000                  ; 500,000 words, their tags read at each collection
+kept:   .i64 0
+
+.struct Pair
+    a: i64
+    b: i64
+.ends
+
+; n short-lived structs; how many collections they took.
+.func churn(i64 n) -> i64
+    ncall "gc.collections" () -> (I1)
+    mov I2, 0
+1:  new R0, Pair
+    nop                                ; (a safepoint: under GC stress, a collection)
+    inc I2
+    blt I2, n, 1b
+    ncall "gc.collections" () -> (I3)
+    sub I3, I1
+    ret I3
+.endf
+
+; churn(n) under d frames, each holding a string of its own.
+.func deep(i64 d, i64 n) -> i64
+    bz d, 1f
+    tostr R0, d
+    strcat R1, "frame ", R0
+    sub I2, d, 1
+    call deep (I2, n) -> (I3)
+    tostr R0, d
+    strcat R2, "frame ", R0
+    strcmp I4, R1, R2
+    ASSERT_EQ I4, 0
+    ret I3
+1:  call churn (n) -> (I3)
+    ret I3
+.endf
+
+.func fill(i64 to, i64 n)
+    mov I2, 0
+1:  tostr R0, I2
+    strcat R1, "message ", R0
+    send to, R1
+    inc I2
+    blt I2, n, 1b
+    send to, "end"
+    ret
+.endf
+
+; A process with n messages waiting makes garbage, then takes them all.
+.func boxed(i64 boss, i64 n, i64 garbage)
+    mov I4, 0
+2:  sleep 1                            ; until they have all come
+    mlen I6
+    ble I6, n, 2b
+    call churn (garbage) -> (I3)
+1:  recv R1
+    tostr R2, I4
+    strcat R3, "message ", R2
+    strcmp I5, R1, R3
+    ASSERT_EQ I5, 0
+    inc I4
+    blt I4, n, 1b
+    recv R1
+    strcmp I5, R1, "end"
+    ASSERT_EQ I5, 0
+    send boss, I3
+    ret
+.endf
+
+.func main
+    mov.r @kept, "a constant"
+    strcat R0, "kept by ", "a global"
+    mov.r @kept, R0
+    mov R0, null
+    call churn (20000) -> (I10)        ; 640 KB: 10 collections of 64 KB; more is stress or verify
+    blt I10, 20, 1f
+    call deep (200, 200) -> (I11)      ; stress or verify: only what survives
+    spawn boxed (PID, 50, 200) -> (I9)
+    call fill (I9, 50)
+    recv I13
+    jmp 9f
+1:  ncall "gc.collect" ()
+    nop
+    call churn (1000000) -> (I10)      ; 32 MB with the global's 500,000 tags to read each time
+    ASSERT_LE I10, 100
+    call deep (40000, 1000000) -> (I11) ; the frames' 4 MB and more: 10 or so
+    ASSERT_LE I11, 40
+    call churn (1000000) -> (I12)      ; and with the frames gone, as at first
+    sub I12, I10
+    abs I12, I12
+    ASSERT_LE I12, 4
+    spawn boxed (PID, 40000, 1000000) -> (I9)
+    call fill (I9, 40000)
+    recv I13
+    ASSERT_LE I13, 40
+9:  mov.r R1, @kept
+    strcmp I14, R1, "kept by a global"
+    ASSERT_EQ I14, 0
+    ret 0
+.endf

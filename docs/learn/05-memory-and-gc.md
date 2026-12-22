@@ -394,6 +394,12 @@ doubles, up to 16 MiB, while a minor collection promotes more than an
 eighth of it: a program building a structure larger than the nursery would
 otherwise have it caught half-built, promoted, and left to die old.
 
+A minor collection skips the old objects, but not the roots: it reads every
+frame, every waiting message and every global again. With 40,000 frames on the
+call stack that is megabytes of reading after every 64 KiB of allocation. So
+`mark_roots` counts what it reads (`Process.root_bytes`), and `gc_threshold`
+lets the process allocate at least that much before the next collection.
+
 ## Why this collector
 
 MLWSVM's collector is non-moving, non-incremental, generational and

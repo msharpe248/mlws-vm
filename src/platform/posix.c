@@ -350,7 +350,7 @@ void plat_mutex_free(PlatMutex *m) {
 void plat_mutex_lock(PlatMutex *m) { pthread_mutex_lock(&m->m); }
 
 PlatLock *plat_lock_new(void) {
-    PlatLock *l = xcalloc(1, sizeof *l);
+    PlatLock *l = xalloc_line(sizeof *l);
 #ifdef __APPLE__
     l->l = OS_UNFAIR_LOCK_INIT;
 #else
@@ -364,7 +364,7 @@ void plat_lock_free(PlatLock *l) {
 #ifndef __APPLE__
     pthread_mutex_destroy(&l->m);
 #endif
-    free(l);
+    xfree_line(l);
 }
 
 #ifdef __APPLE__

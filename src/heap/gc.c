@@ -35,10 +35,16 @@ size_t obj_footprint(const Obj *o) {
 
 /* Next collection threshold: the heap plus a nursery of the minimum (the
  * young objects a minor collection walks), and early enough to reclaim
- * garbage before a heap quota is hit. */
+ * garbage before a heap quota is hit. Every collection, minor ones too, reads
+ * all the roots: a deep call stack, a long mailbox or a large global segment
+ * would cost far more than the young objects if it were read again after every
+ * 64 KB, so at least as much is allocated in between as the last one read. (The
+ * nursery itself stays: once the roots are few again, so are the bytes.) */
 static uint64_t gc_threshold(Process *p, uint64_t live) {
     uint64_t min = p->nursery;
     if (!min) min = p->nursery = p->vm->gc_min_threshold ? p->vm->gc_min_threshold : GC_MIN_THRESHOLD;
+    uint64_t roots = p->root_bytes < GC_NURSERY_MAX ? p->root_bytes : GC_NURSERY_MAX;
+    if (min < roots) min = roots;
     if (p->vm->gc_verify && !p->vm->gc_min_threshold) min = 16384; /* minor collections often, each checked */
     uint64_t t = live + min;
     uint64_t q = p->quota[QUOTA_HEAP];
@@ -573,6 +579,7 @@ static void mark_frames(Process *p, uint64_t *regs, const Frame *frames, uint32_
     for (uint32_t i = 0; i < n; i++) {
         const Frame *f = &frames[i];
         const Word *r = (const Word *)frame_reg(regs, f, BANK_R, 0);
+        p->root_bytes += sizeof(Frame) + f->fn->mf->nregs[BANK_R] * sizeof(Word);
         for (uint32_t k = 0; k < f->fn->mf->nregs[BANK_R]; k++) mark(p, r[k].r);
         mark(p, f->closure);
     }
@@ -759,9 +766,15 @@ static void scan(Process *p, Obj *o) {
 }
 
 static void mark_segment(Process *p, const Segment *s, uint32_t from_word) {
-    if (!s->tags) return;
-    for (uint32_t w = from_word; w < s->size / 8; w++) {
-        if (s->tags[w] != T_R) continue;
+    uint32_t n = s->size / 8;
+    if (!s->tags || from_word >= n) return;
+    p->root_bytes += n - from_word;
+    for (uint32_t w = from_word; w < n; w++) {
+        if (s->tags[w] != T_R) { /* on to the next, many bytes at a time */
+            const uint8_t *t = memchr(s->tags + w, T_R, n - w);
+            if (!t) return;
+            w = (uint32_t)(t - s->tags);
+        }
         Obj *o;
         memcpy(&o, s->data + (size_t)w * 8, sizeof o);
         mark(p, o);
@@ -814,6 +827,7 @@ static void recycle_chunks(Process *p, bool major) {
 /* The roots: what is live whatever the heap holds. but_global: a module's
  * global segment not to count (gc_holds_code), or UINT32_MAX. */
 static void mark_roots(Process *p, uint32_t but_global) {
+    p->root_bytes = (uint64_t)(p->handles.n + p->mbox.n - p->mbox_head) * 64; /* (each its object's cache line) */
     mark_frames(p, p->regs, p->frames, p->nframes);
     /* The stack from the lowest word ever tagged as a reference: code may legally
      * write references below SP, so SP is not the bound. */

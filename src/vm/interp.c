@@ -2327,9 +2327,10 @@ static QCC QNOSP int h_generic(QPARAMS) {
     if (p->insns != c->ibase - left) {
         uint64_t used = p->insns - c->insns0;
         uint32_t rest = used < c->budget ? c->budget - (uint32_t)used : 0;
-        if (c->hooked) c->hleft = rest, left = 0;
+        if (c->stepping) left = 0; /* one instruction for the machine code (jit_step), which works out the rest */
+        else if (c->hooked) c->hleft = rest, left = 0;
         else left = rest;
-        c->ibase = c->insns0 + c->budget - c->hleft;
+        c->ibase = p->insns + left; /* (past the budget, if the native used more: all of it counts) */
     }
     QSETFRAME();
     const Insn *nx = QCODE + QFRAME->pc;
@@ -2557,6 +2558,7 @@ static MLWS_NOINLINE int run_loop(Process *p, uint32_t budget) {
         {
             uint64_t used = p->insns - insns0;
             left = used < budget ? budget - (uint32_t)used : 0;
+            if (used > budget) insns0 = p->insns - budget; /* past the budget: all of it counts */
         }
         RELOAD(); /* the instruction may have branched, called, returned or thrown */
     }

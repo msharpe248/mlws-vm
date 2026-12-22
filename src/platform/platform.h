@@ -50,7 +50,7 @@ void plat_stdio_init(void);                   /* stdout and stderr write bytes a
 typedef struct PlatThread PlatThread;
 /* A lock for short critical sections (os_unfair_lock on macOS); PlatMutex is
  * the one to use with a condition variable. */
-typedef struct PlatLock PlatLock;
+typedef struct PlatLock PlatLock; /* each on a cache line of its own */
 PlatLock *plat_lock_new(void);
 void plat_lock_free(PlatLock *l);
 void plat_lock(PlatLock *l);

@@ -1016,6 +1016,9 @@ failed. It takes about an hour. Run it on every platform a release supports.
 
 * `make test` runs the debugger tests in `tests/tools/*.masm`, which use
   `debug-script`.
+* `make check-unit` tests in C, against the VM's own functions, what no program
+  can see (`tests/unit/unit.c`): that each lock is alone on its cache line, for
+  one. `make check-tools` runs it too.
 * `make check-tools` smoke-tests what an in-process test can't reach: the profiler
   and flame output, the tracer, bundles run from an empty directory, whole sessions
   of `mlwsvm dap`, two VMs talking through `std.node`, and the monitor, by querying

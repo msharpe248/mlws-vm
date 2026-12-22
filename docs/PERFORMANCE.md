@@ -628,6 +628,12 @@ mailbox, up to 4% against no generations.
   of the old objects a minor collection had to rescan (a large map written
   now and then is rescanned whole), up to the old generation's size, so such
   a program is rescanned no more often than the whole heap was once.
+* **Many roots make collections rarer.** Every collection reads all the
+  roots, so at least as many bytes are allocated between two as the last one
+  read. A short-lived struct costs 3 ns on the M5 under a deep call stack or
+  beside 8 MB of globals, as with neither, and 10 ns with 200,000 messages
+  waiting; collected every 64 KB, it would cost 49, 119 and 85 ns. The global segment's tags are
+  searched for references many bytes at a time.
 * **The write barrier.** A store of a reference into an existing object
   checks the object first (most stores are into young ones) and then the
   value: a young value into an old object not yet remembered remembers it.
@@ -681,6 +687,11 @@ design is in [ABI.md](ABI.md) §1.1 and at the top of `src/vm/sched.c`. In short
   spinning threads). A process spawning a million processes that each wait
   for a message, then waking them all, takes 0.9 s on one thread and 1.7 s on
   18; with a signal for every ready process it took 6.5 s on 18.
+* **A cache line each.** Every lock and every worker has 128 bytes to itself.
+  Small blocks from `malloc` lie side by side, so without that two processes'
+  locks are often on one line, and threads that share nothing wait for each
+  other's caches: twelve pairs of processes exchanging 100,000 messages each
+  way take 47 ms on 12 threads, and took 170 with the locks side by side.
 * **Heaps are never shared.** A sender copies a message into a detached block of
   objects; the receiver links the block into its own heap on its own thread. The
   collector needs no locks. A string of 4 KiB or more is the exception: it leaves
