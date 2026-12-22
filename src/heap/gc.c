@@ -112,7 +112,7 @@ void gc_account(Process *p, int64_t delta) {
 
 /* ---- the small-object allocator ------------------------------------------------------
  *
- * Objects up to SLAB_MAX bytes are bump-allocated from the process's own
+ * Objects up to GC_SMALL_MAX bytes are bump-allocated from the process's own
  * chunks: no malloc call, no lock, no free list. Chunks start small (a
  * process may hold only a few objects) and double up to 64 KiB.
  *
@@ -124,36 +124,52 @@ void gc_account(Process *p, int64_t delta) {
  * again: a collection marks what survives, and every line it did not mark is
  * free for the next cycle. These are Immix's lines without its evacuation:
  * nothing moves, since C code and map keys rely on objects' addresses.
+ * One of more than HOLE_MAX bytes that does not fit the hole goes to another,
+ * kept for such objects (Process.over), as Immix's overflow blocks: passing
+ * over holes for it would waste what smaller ones still fit in.
  *
  * An object that owns memory besides itself (a byte buffer's bytes, a map's
  * entries, a list's storage, a foreign handle's resource, a coroutine's
  * stack) is on an owner list, which a collection walks to free what the dead
  * ones own. Objects from malloc (too big for a chunk, or allocated without
  * chunks) are on the list Process.heap instead. Objects' own small buffers (a
- * list's storage) come from chunks of their own, with a free list per 16-byte
- * size class.
+ * list's storage) come from chunks of their own, with a free list per size
+ * class: 16 bytes apart up to 256, then 64 apart up to BUF_MAX.
  *
- * A process's objects never move to another heap (messages are copied), so its
- * chunks are freed with it. Objects that do move are those built in a
- * fragment heap for a message, which uses malloc (Process.slabs is false). */
+ * A process's own objects never move to another heap (messages are copied), so
+ * its chunks are freed with it. A message is built in the sender in a fragment
+ * heap, which uses malloc (Process.slabs is false), but its small objects are
+ * all in one block (copy.c). That is a chunk of just their size, with lines and
+ * marks like any other, which the receiver adopts. A collection that finds
+ * nothing alive in a block frees it; one of BLOCK_REUSE bytes or more also has
+ * its free lines allocated into. */
 #define SLAB_GRAIN 16
-#define SLAB_MAX 256
-#define SLAB_CLASSES (SLAB_MAX / SLAB_GRAIN)
+#define HOLE_MAX 256
+#define BUF_FINE 256
+#define BUF_MAX 1024
+#define BUF_COARSE 64
+#define BLOCK_REUSE 512
 #define CHUNK_MIN 1024
 #define CHUNK_MAX 65536
 #define LINE_SHIFT 7
 #define LINE (1u << LINE_SHIFT)
 #define ZERO_STEP 2048 /* how far ahead of the allocator a hole is zeroed at a time */
-/* The kinds that always own memory besides themselves (a list may come to). */
-#define OWNER_KINDS (1u << OBJ_BYTES | 1u << OBJ_MAP | 1u << OBJ_FOREIGN | 1u << OBJ_CORO)
+#define OVER_TRIES 16  /* chunks looked at for a hole that fits a large object, before making one */
 
+/* (An Obj first, for a message's block to be on the message's list of objects,
+ * and freed as one of them if it is never taken.) */
 typedef struct Chunk {
-    struct Chunk *next;
-    uint32_t size, used;  /* used: buffer chunks only */
-    uint32_t nlines, pad;
+    Obj h;                /* kind: OBJ_BLOCK, or 0; next: a Chunk; off: the bytes used (buffer chunks), or a block's objects' */
+    uint32_t size, nlines;
     uint8_t *lines;       /* object chunks: a mark byte per line, after the data */
     unsigned char data[]; /* 16-byte aligned: malloc's alignment, after a 32-byte header */
 } Chunk;
+
+static inline Chunk *chunk_next(const Chunk *c) { return (Chunk *)c->h.next; }
+static void chunk_push(Chunk **list, Chunk *c) {
+    c->h.next = (Obj *)*list;
+    *list = c;
+}
 
 #if defined(__SANITIZE_ADDRESS__)
 #define SLABS_DEFAULT false /* AddressSanitizer must see every object's lifetime */
@@ -170,59 +186,69 @@ bool gc_slabs_enabled(void) { return SLABS_DEFAULT; }
 
 static void *chunk_carve(Chunk **chunks, uint32_t *next_size, size_t n) {
     Chunk *c = *chunks;
-    if (!c || c->used + n > c->size) {
+    if (!c || c->h.off + n > c->size) {
         size_t size = *next_size ? *next_size : CHUNK_MIN;
         *next_size = (uint32_t)(size < CHUNK_MAX ? size * 2 : size);
         c = xmalloc(sizeof(Chunk) + size);
+        c->h = (Obj){0};
         c->size = (uint32_t)size;
-        c->used = 0;
+        c->nlines = 0;
         c->lines = NULL;
-        c->next = *chunks;
-        *chunks = c;
+        chunk_push(chunks, c);
     }
-    void *b = c->data + c->used;
-    c->used += (uint32_t)n;
+    void *b = c->data + c->h.off;
+    c->h.off += (uint32_t)n;
     return b;
 }
 
-static Chunk *chunk_new(Process *p) {
-    uint32_t size = p->chunk_next ? p->chunk_next : CHUNK_MIN;
-    p->chunk_next = size < CHUNK_MAX ? size * 2 : size;
-    uint32_t nlines = size >> LINE_SHIFT;
+static Chunk *chunk_lined(uint32_t size) {
+    uint32_t nlines = (size + LINE - 1) >> LINE_SHIFT;
     Chunk *c = xmalloc(sizeof(Chunk) + size + nlines);
+    c->h = (Obj){0};
     c->size = size;
-    c->used = 0;
     c->nlines = nlines;
     c->lines = c->data + size;
     memset(c->lines, 0, nlines);
-    c->next = p->chunks;
-    p->chunks = c;
+    return c;
+}
+
+static Chunk *chunk_new(Process *p, size_t atleast) {
+    uint32_t size = p->chunk_next ? p->chunk_next : CHUNK_MIN;
+    while (size < atleast) size *= 2;
+    p->chunk_next = size < CHUNK_MAX ? size * 2 : size;
+    Chunk *c = chunk_lined(size);
+    chunk_push(&p->chunks, c);
     p->chunk_bytes += size;
     return c;
 }
 
-/* The next hole of at least n bytes in the chunk being allocated into. */
-static bool next_hole(Process *p, size_t n) {
-    Chunk *c = p->bump_chunk;
-    uint32_t l = p->bump_line;
-    while (l < c->nlines) {
-        const uint8_t *z = memchr(c->lines + l, 0, c->nlines - l);
-        if (!z) {
-            l = c->nlines;
-            break;
-        }
+/* The next hole of at least n bytes in c, from line *l on, which is then the
+ * line after it: its start, and its end. */
+static unsigned char *find_hole(Chunk *c, uint32_t *l, size_t n, unsigned char **end) {
+    uint32_t i = *l;
+    while (i < c->nlines) {
+        const uint8_t *z = memchr(c->lines + i, 0, c->nlines - i);
+        if (!z) break;
         uint32_t start = (uint32_t)(z - c->lines);
-        l = start + 1;
-        while (l < c->nlines && !c->lines[l]) l++;
-        if ((size_t)(l - start) << LINE_SHIFT >= n) {
-            p->bump = p->bump_lim = p->zero_lim = c->data + ((size_t)start << LINE_SHIFT);
-            p->hole_end = c->data + ((size_t)l << LINE_SHIFT);
-            p->bump_line = l;
-            return true;
+        const uint8_t *m = memchr(z, 1, c->nlines - start);
+        i = m ? (uint32_t)(m - c->lines) : c->nlines;
+        if ((size_t)(i - start) << LINE_SHIFT >= n) {
+            *end = c->data + ((size_t)i << LINE_SHIFT);
+            *l = i;
+            return c->data + ((size_t)start << LINE_SHIFT);
         }
     }
-    p->bump_line = l;
-    return false;
+    *l = c->nlines;
+    return NULL;
+}
+
+/* The same in the chunk being allocated into. */
+static bool next_hole(Process *p, size_t n) {
+    unsigned char *end, *b = find_hole(p->bump_chunk, &p->bump_line, n, &end);
+    if (!b) return false;
+    p->bump = p->bump_lim = p->zero_lim = b;
+    p->hole_end = end;
+    return true;
 }
 
 /* The allocator's slow path: n more bytes zeroed, in this hole, or the next
@@ -245,7 +271,7 @@ static MLWS_NOINLINE unsigned char *bump_refill(Process *p, size_t n) {
         if (p->recycle_i < p->recycle.n) {
             c = p->recycle.v[p->recycle_i++];
         } else {
-            c = chunk_new(p);
+            c = chunk_new(p, n);
             VEC_PUSH(p->recycle, c);
             p->recycle_i = p->recycle.n;
         }
@@ -254,6 +280,34 @@ static MLWS_NOINLINE unsigned char *bump_refill(Process *p, size_t n) {
         p->bump_line = 0;
         p->bump = p->bump_lim = p->zero_lim = p->hole_end = NULL;
     }
+}
+
+/* n zeroed bytes, more than fit the hole small objects go into: from a hole
+ * of its own (Process.over), then from the next that fits in that one's chunk,
+ * in one of the next chunks, or in a new one. A chunk without such a hole
+ * stays where it is, for small objects. */
+static MLWS_NOINLINE unsigned char *over_alloc(Process *p, size_t n) {
+    if ((size_t)(p->over_end - p->over) < n &&
+        !(p->over_chunk && (p->over = find_hole(p->over_chunk, &p->over_line, n, &p->over_end)))) {
+        size_t i = p->recycle_i, end = p->recycle.n - i > OVER_TRIES ? i + OVER_TRIES : p->recycle.n;
+        for (; i < end; i++) {
+            p->over_line = 0;
+            if ((p->over = find_hole(p->recycle.v[i], &p->over_line, n, &p->over_end))) break;
+        }
+        if (i == end) {
+            Chunk *c = chunk_new(p, n);
+            VEC_PUSH(p->recycle, c);
+            i = p->recycle.n - 1;
+            p->over_line = 0;
+            p->over = find_hole(c, &p->over_line, n, &p->over_end);
+        }
+        p->over_chunk = p->recycle.v[i]; /* among those allocated into since the last collection */
+        p->recycle.v[i] = p->recycle.v[p->recycle_i];
+        p->recycle.v[p->recycle_i++] = p->over_chunk;
+    }
+    unsigned char *b = p->over;
+    p->over += n;
+    return memset(b, 0, n);
 }
 
 /* o, in the chunks, owns memory besides itself from now on: a collection
@@ -266,17 +320,23 @@ static void gc_own(Process *p, Obj *o) {
 
 Obj *gc_alloc_unaccounted(Process *p, uint8_t kind, size_t size) {
     Obj *o;
-    if (p->slabs && size <= SLAB_MAX) {
+    if (p->slabs && size <= GC_SMALL_MAX) {
         size_t n = (size + SLAB_GRAIN - 1) & ~(size_t)(SLAB_GRAIN - 1);
-        unsigned char *b = p->bump;
-        if (__builtin_expect((uintptr_t)p->zero_lim - (uintptr_t)b < n, 0)) b = bump_refill(p, n);
-        p->bump = b + n;
-        if (p->bump_lim < p->bump) p->bump_lim = p->bump;
+        unsigned char *b = p->bump, *base;
+        if (n > HOLE_MAX && (size_t)(p->hole_end - b) < n && (b || p->recycle_i < p->recycle.n)) {
+            b = over_alloc(p, n);
+            base = p->over_chunk->data;
+        } else {
+            if (__builtin_expect((uintptr_t)p->zero_lim - (uintptr_t)b < n, 0)) b = bump_refill(p, n);
+            p->bump = b + n;
+            if (p->bump_lim < p->bump) p->bump_lim = p->bump;
+            base = p->bump_base;
+        }
         o = (Obj *)b;
         o->kind = kind;
         o->slab = (uint16_t)(n / SLAB_GRAIN);
-        o->off = (uint32_t)(b - p->bump_base);
-        if ((1u << kind) & OWNER_KINDS) gc_own(p, o);
+        o->off = (uint32_t)(b - base);
+        if ((1u << kind) & GC_OWNER_KINDS) gc_own(p, o);
         else p->young_plain_bytes += size;
     } else {
         o = xcalloc(1, size);
@@ -299,7 +359,15 @@ Obj *gc_alloc_slow(Process *p, uint8_t kind, size_t size) {
     return o;
 }
 
-/* An object's own buffer of n zeroed bytes (a list's storage): from p's buffer
+static unsigned buf_class(size_t n) {
+    return (unsigned)(n <= BUF_FINE ? (n - 1) / SLAB_GRAIN : BUF_FINE / SLAB_GRAIN + (n - BUF_FINE - 1) / BUF_COARSE);
+}
+static size_t buf_size(unsigned cls) {
+    unsigned fine = BUF_FINE / SLAB_GRAIN;
+    return cls < fine ? (size_t)(cls + 1) * SLAB_GRAIN : BUF_FINE + (size_t)(cls - fine + 1) * BUF_COARSE;
+}
+
+/* An object's own buffer of n bytes (a list's storage), not zeroed: from p's buffer
  * chunks if the object came from the object chunks and the buffer is small,
  * else from malloc. The same test in gc_buf_free tells which. Either way, an
  * object in the chunks becomes an owner. */
@@ -308,25 +376,28 @@ void *gc_buf_alloc(Process *p, Obj *o, size_t n) {
         if (!(o->flags & OBJF_OLD)) p->young_plain_bytes -= obj_footprint(o); /* counted as an owner now */
         gc_own(p, o);
     }
-    if (!o->slab || n > SLAB_MAX) return xcalloc(1, n);
-    unsigned cls = (unsigned)((n - 1) / SLAB_GRAIN);
+    if (!o->slab || n > BUF_MAX) return xmalloc(n);
+    unsigned cls = buf_class(n);
     void *b = p->buf_free[cls];
     if (b) p->buf_free[cls] = *(void **)b;
-    else b = chunk_carve(&p->bchunks, &p->bchunk_next, (size_t)(cls + 1) * SLAB_GRAIN);
-    memset(b, 0, (size_t)(cls + 1) * SLAB_GRAIN);
+    else b = chunk_carve(&p->bchunks, &p->bchunk_next, buf_size(cls));
     return b;
+}
+
+void *gc_buf_resize(const Obj *o, void *b, size_t n, size_t to) {
+    return o->slab && (n <= BUF_MAX || to <= BUF_MAX) ? NULL : xrealloc(b, to);
 }
 
 /* With p NULL, the object's chunks are about to be freed with it. */
 void gc_buf_free(Process *p, const Obj *o, void *b, size_t n) {
     if (!b) return;
-    if (!o->slab || n > SLAB_MAX) {
+    if (!o->slab || n > BUF_MAX) {
         free(b);
         return;
     }
     if (!p) return;
-    unsigned cls = (unsigned)((n - 1) / SLAB_GRAIN);
-    if (p->vm->gc_stress) memset(b, 0xDB, (size_t)(cls + 1) * SLAB_GRAIN);
+    unsigned cls = buf_class(n);
+    if (p->vm->gc_stress) memset(b, 0xDB, buf_size(cls));
     *(void **)b = p->buf_free[cls];
     p->buf_free[cls] = b;
 }
@@ -337,15 +408,21 @@ static void obj_release_buffers(Process *p, Obj *o) {
     switch (o->kind) {
     case OBJ_FOREIGN: foreign_finalize(p, o); break;
     case OBJ_CORO: coro_release((ObjCoro *)o); break;
-    case OBJ_BYTES: free(((ObjBytes *)o)->data); break;
+    case OBJ_BYTES: {
+        ObjBytes *b = (ObjBytes *)o;
+        if (!bytes_storage_inline(b)) gc_buf_free(p, o, b->data, b->cap);
+        break;
+    }
     case OBJ_LIST: {
         ObjList *l = (ObjList *)o;
         if (!list_storage_inline(l)) gc_buf_free(p, o, l->items, (size_t)l->cap * (sizeof(Word) + 1));
         break;
     }
-    case OBJ_MAP:
-        free(((ObjMap *)o)->entries); /* entries and index are one allocation (map_rebuild) */
+    case OBJ_MAP: {
+        ObjMap *m = (ObjMap *)o;
+        if (!map_storage_inline(m)) gc_buf_free(p, o, m->entries, map_storage(m->entry_cap));
         break;
+    }
     default: break;
     }
 }
@@ -459,6 +536,47 @@ bool gc_share(Process *from, Process *to, ObjString *s) {
     return true;
 }
 
+/* ---- messages' blocks ---- */
+
+unsigned char *gc_block_new(size_t n) {
+    if (n >= BLOCK_REUSE) n = (n + LINE - 1) & ~(size_t)(LINE - 1); /* (whole lines, to allocate into) */
+    Chunk *c = chunk_lined((uint32_t)n);
+    c->h.kind = OBJ_BLOCK;
+    return c->data;
+}
+
+Obj *gc_block_obj(unsigned char *block, uint32_t off, uint8_t kind, size_t size) {
+    Obj *o = (Obj *)(block + off);
+    *o = (Obj){.kind = kind, .slab = (uint16_t)((size + SLAB_GRAIN - 1) / SLAB_GRAIN), .off = off};
+    return o;
+}
+
+static void block_adopt(Process *p, Chunk *c) {
+    chunk_push(&p->blocks, c);
+    p->chunk_bytes += c->size;
+    p->young_plain_bytes += c->h.off;
+}
+
+void gc_block_give(Process *p, unsigned char *block, uint64_t bytes, uint64_t nobjs) {
+    Chunk *c = (Chunk *)(block - offsetof(Chunk, data));
+    c->h.off = (uint32_t)bytes;
+    if (p->is_frag) {
+        c->h.next = p->heap;
+        p->heap = &c->h;
+    } else {
+        block_adopt(p, c);
+    }
+    p->objects_allocated += nobjs;
+    if (!p->next_gc) p->next_gc = gc_threshold(p, 0);
+    gc_account(p, (int64_t)bytes);
+}
+
+static void block_free(Process *p, Chunk *c) {
+    p->chunk_bytes -= c->size;
+    if (p->vm->gc_stress) memset(c->data, 0xDB, c->size);
+    free(c);
+}
+
 /* An object from malloc (on a list, not in a chunk). */
 static void obj_release(Process *p, Obj *o) {
     if (o->kind == OBJ_SHARE) shared_release(((ObjShare *)o)->s);
@@ -478,6 +596,11 @@ void gc_adopt(Process *p, Obj *list, uint64_t bytes, uint64_t nobjs) {
     Obj **pp = &list, *tail = NULL;
     while (*pp) {
         Obj *o = *pp;
+        if (o->kind == OBJ_BLOCK) {
+            *pp = o->next;
+            block_adopt(p, (Chunk *)o);
+            continue;
+        }
         if (o->kind != OBJ_SHARE) {
             tail = o;
             pp = &o->next;
@@ -790,7 +913,8 @@ static bool chunk_free_lines(Chunk *c, bool stress) {
     for (uint32_t l = 0; l < c->nlines; l++) {
         if (c->lines[l]) continue;
         any = true;
-        memset(c->data + ((size_t)l << LINE_SHIFT), 0xDB, LINE);
+        size_t at = (size_t)l << LINE_SHIFT;
+        memset(c->data + at, 0xDB, c->size - at < LINE ? c->size - at : LINE);
     }
     return any;
 }
@@ -799,13 +923,23 @@ static bool chunk_free_lines(Chunk *c, bool stress) {
  * After a minor one, only the chunks allocated into since the last (the
  * first recycle_i) can have changed: they go first, the most recent first,
  * whose memory is the likeliest to be in the caches. A major one may have
- * freed lines anywhere. */
+ * freed lines anywhere. A message's block that nothing is left in is freed: by
+ * the first collection after it was adopted, or by a major one later. */
 static void recycle_chunks(Process *p, bool major) {
     bool stress = p->vm->gc_stress;
     if (major) {
         p->recycle.n = 0;
-        for (Chunk *c = p->chunks; c; c = c->next)
-            if (chunk_free_lines(c, stress)) VEC_PUSH(p->recycle, c);
+        Obj **at = (Obj **)&p->chunks;
+        while (*at) {
+            Chunk *c = (Chunk *)*at;
+            if (c->h.kind == OBJ_BLOCK && !memchr(c->lines, 1, c->nlines)) {
+                *at = c->h.next;
+                block_free(p, c);
+                continue;
+            }
+            if (chunk_free_lines(c, stress) && c->size >= BLOCK_REUSE) VEC_PUSH(p->recycle, c);
+            at = &c->h.next;
+        }
     } else {
         size_t used = p->recycle_i, k = 0;
         for (size_t i = 0, j = used; i + 1 < j; i++, j--) {
@@ -819,8 +953,20 @@ static void recycle_chunks(Process *p, bool major) {
             p->recycle.v[k++] = c;
         }
         p->recycle.n = k;
+        while (p->blocks) {
+            Chunk *c = p->blocks;
+            p->blocks = chunk_next(c);
+            if (!memchr(c->lines, 1, c->nlines)) {
+                block_free(p, c);
+                continue;
+            }
+            chunk_push(&p->chunks, c);
+            if (chunk_free_lines(c, stress) && c->size >= BLOCK_REUSE) VEC_PUSH(p->recycle, c);
+        }
     }
     p->recycle_i = 0;
+    p->over = p->over_end = NULL;
+    p->over_chunk = NULL;
     p->bump_chunk = NULL;
     p->bump = p->bump_lim = p->zero_lim = p->hole_end = NULL;
 }
@@ -1010,7 +1156,12 @@ static void gc_major(Process *p) {
     for (size_t i = 0; i < p->remset.n; i++) p->remset.v[i]->flags &= (uint8_t)~OBJF_REMEMBERED;
     p->remset.n = 0;
     p->mark_bit ^= OBJF_MARK;
-    for (Chunk *c = p->chunks; c; c = c->next) memset(c->lines, 0, c->nlines);
+    while (p->blocks) {
+        Chunk *c = p->blocks;
+        p->blocks = chunk_next(c);
+        chunk_push(&p->chunks, c);
+    }
+    for (Chunk *c = p->chunks; c; c = chunk_next(c)) memset(c->lines, 0, c->nlines);
     p->gc_live = p->gc_live_bytes = p->gc_kept_bytes = 0;
     p->shared_seen = p->gc_majors + 1;
     mark_roots(p, UINT32_MAX);
@@ -1080,7 +1231,7 @@ void gc_collect(Process *p) {
 void gc_chunk_usage(const Process *p, uint64_t *bytes, uint64_t *lines, uint64_t *used) {
     *bytes = p->chunk_bytes;
     *lines = *used = 0;
-    for (const Chunk *c = p->chunks; c; c = c->next) {
+    for (const Chunk *c = p->chunks; c; c = chunk_next(c)) {
         *lines += c->nlines;
         for (uint32_t l = 0; l < c->nlines; l++) *used += c->lines[l];
     }
@@ -1099,7 +1250,7 @@ void heap_release_foreign(Process *p) {
 static void free_chunks(Chunk **chunks) {
     while (*chunks) {
         Chunk *c = *chunks;
-        *chunks = c->next;
+        *chunks = chunk_next(c);
         free(c);
     }
 }
@@ -1114,12 +1265,15 @@ void heap_free_all(Process *p) {
     for (size_t i = 0; i < p->young_owners.n; i++) obj_release_buffers(NULL, p->young_owners.v[i]);
     for (size_t i = 0; i < p->old_owners.n; i++) obj_release_buffers(NULL, p->old_owners.v[i]);
     free_chunks(&p->chunks);
+    free_chunks(&p->blocks);
     free_chunks(&p->bchunks);
     memset(p->buf_free, 0, sizeof p->buf_free);
     p->chunk_next = p->bchunk_next = 0;
     p->chunk_bytes = p->heap_bytes = 0;
     p->bump_chunk = NULL;
     p->bump = p->bump_lim = p->zero_lim = p->hole_end = NULL;
+    p->over = p->over_end = NULL;
+    p->over_chunk = NULL;
     VEC_FREE(p->recycle);
     p->recycle_i = 0;
     VEC_FREE(p->young_owners);

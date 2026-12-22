@@ -8,6 +8,8 @@
 
 #include "../../src/core/common.h"
 #include "../../src/core/regex.h"
+#include "../../src/heap/heap.h"
+#include "../../src/heap/numeric.h"
 #include "../../src/platform/platform.h"
 
 static int failures;
@@ -312,7 +314,397 @@ static void test_doubles(void) {
     }
 }
 
+/* ---- the heap: objects in the chunks, and messages ----
+ *
+ * A message is planned, allocated as one block and built (src/heap/copy.c), and
+ * the receiver adopts the block as a chunk of its heap. Here random graphs of
+ * every kind of object that can be sent, with sharing and cycles, are copied,
+ * and each copy is walked beside its original, before and after collections of
+ * the receiver's heap, and after the copy's lists, maps and buffers have grown
+ * out of the block. */
+
+static Process *fragment(VM *vm) { /* as sched.c's: a heap to build messages in */
+    Process *f = proc_new(vm);
+    f->is_frag = true;
+    f->slabs = false;
+    return f;
+}
+
+/* v, of from's, in to's heap by way of the fragment f, as a message goes. */
+static Word deliver(Process *from, Process *f, Process *to, Word v) {
+    f->heap = NULL;
+    f->heap_bytes = f->objects_allocated = 0;
+    Word c = msg_copy(from, f, v, T_R);
+    gc_adopt(to, f->heap, f->heap_bytes, f->objects_allocated);
+    f->heap = NULL;
+    f->heap_bytes = f->objects_allocated = 0;
+    return c;
+}
+
+enum { NODES = 60 };
+static Obj *node[NODES];
+static uint8_t def_types[3] = {T_I64, T_R, T_R};
+static StructDef unit_def = {.name = "Unit", .module = "unit", .nfields = 3, .types = def_types};
+
+static uint32_t rnd_len(void) { /* mostly short; now and then too much for the block */
+    switch (rnd(8)) {
+    case 0: return rnd(400);
+    case 1: return rnd(60);
+    default: return rnd(9);
+    }
+}
+
+static Obj *rnd_node(Process *p) {
+    char text[600];
+    uint32_t n = rnd_len();
+    for (uint32_t i = 0; i < n; i++) text[i] = (char)('a' + rnd(26));
+    switch (rnd(10)) {
+    case 0: return &str_new(p, text, n)->h;
+    case 1: {
+        ObjBytes *b = bytes_new(p, rnd(2) ? n : 0);
+        bytes_append(p, b, text, rnd(2) ? n : 0);
+        return &b->h;
+    }
+    case 2: {
+        ObjArray *a = array_new(p, T_F64, n);
+        for (uint32_t i = 0; i < n; i++) a->data[i].f = i + 0.5;
+        return &a->h;
+    }
+    case 3: return &array_new(p, T_R, n)->h;
+    case 4: {
+        ObjStruct *s = struct_new(p, &unit_def);
+        s->fields[0].i = n;
+        return &s->h;
+    }
+    case 5: case 6: return &list_new(p, rnd(2) ? n : 0)->h;
+    case 7: return &map_new(p)->h;
+    case 8: return &closure_new(p, (struct Function *)(void *)&unit_def, rnd(5))->h; /* (its code is never looked at) */
+    default: return num_from_i64(p, rnd(2) ? T_BIG : T_DEC, (int64_t)rnd(1000) - 500, false);
+    }
+}
+
+/* A value for a slot: a number, null or any node. */
+static Word rnd_slot(uint8_t *tag) {
+    *tag = rnd(3) ? T_R : T_I64;
+    if (*tag == T_I64) return (Word){.i = rnd(50)};
+    return (Word){.r = rnd(8) ? node[rnd(NODES)] : NULL};
+}
+
+static Obj *rnd_graph(Process *p) {
+    for (int i = 0; i < NODES; i++) node[i] = rnd_node(p);
+    for (int i = 0; i < NODES; i++) {
+        uint32_t n = rnd_len();
+        uint8_t t, kt;
+        switch (node[i]->kind) {
+        case OBJ_ARRAY: {
+            ObjArray *a = (ObjArray *)node[i];
+            if (a->elem == T_R)
+                for (uint32_t k = 0; k < a->len; k++) a->data[k].r = node[rnd(NODES)];
+            break;
+        }
+        case OBJ_STRUCT:
+            for (int k = 1; k < 3; k++) ((ObjStruct *)node[i])->fields[k].r = node[rnd(NODES)];
+            break;
+        case OBJ_LIST:
+            for (uint32_t k = 0; k < n; k++) {
+                Word v = rnd_slot(&t);
+                list_push(p, (ObjList *)node[i], v, t);
+            }
+            break;
+        case OBJ_CLOSURE: {
+            ObjClosure *c = (ObjClosure *)node[i];
+            for (uint32_t k = 0; k < c->nup; k++) c->up[k] = rnd_slot(&c->tags[k]);
+            break;
+        }
+        case OBJ_MAP: {
+            ObjMap *m = (ObjMap *)node[i];
+            uint32_t drop = rnd(3); /* how many of three entries are deleted again */
+            for (uint32_t k = 0; k < n; k++) {
+                Word key = rnd_slot(&kt), v = rnd_slot(&t);
+                map_set(p, m, key, kt, v, t);
+                if (rnd(3) < drop) map_delete(m, key, kt);
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    return node[rnd(NODES)];
+}
+
+static struct { const Obj *a, *b; } pair[NODES + 1];
+static int npairs;
+static bool pair_up(const Obj *a, const Obj *b) { /* whether b is what a's copy must be */
+    if (!a || !b) return a == b;
+    for (int i = 0; i < npairs; i++)
+        if (pair[i].a == a || pair[i].b == b) return pair[i].a == a && pair[i].b == b;
+    pair[npairs].a = a, pair[npairs++].b = b;
+    return a != b && a->kind == b->kind;
+}
+static bool same_slot(Word a, uint8_t at, Word b, uint8_t bt) {
+    return at == bt && (at == T_R ? pair_up(a.r, b.r) : a.u == b.u);
+}
+
+static bool same_object(const Obj *a, const Obj *b) {
+    switch (a->kind) {
+    case OBJ_STRING: {
+        const ObjString *x = (const ObjString *)a, *y = (const ObjString *)b;
+        return x->len == y->len && !memcmp(x->data, y->data, (size_t)x->len + 1);
+    }
+    case OBJ_BYTES: {
+        const ObjBytes *x = (const ObjBytes *)a, *y = (const ObjBytes *)b;
+        return x->len == y->len && (!x->len || !memcmp(x->data, y->data, x->len));
+    }
+    case OBJ_ARRAY: {
+        const ObjArray *x = (const ObjArray *)a, *y = (const ObjArray *)b;
+        if (x->len != y->len || x->elem != y->elem) return false;
+        for (uint32_t i = 0; i < x->len; i++)
+            if (!same_slot(x->data[i], x->elem, y->data[i], y->elem)) return false;
+        return true;
+    }
+    case OBJ_STRUCT: {
+        const ObjStruct *x = (const ObjStruct *)a, *y = (const ObjStruct *)b;
+        if (x->def != y->def) return false;
+        for (uint32_t i = 0; i < x->def->nfields; i++)
+            if (!same_slot(x->fields[i], x->def->types[i], y->fields[i], y->def->types[i])) return false;
+        return true;
+    }
+    case OBJ_LIST: {
+        const ObjList *x = (const ObjList *)a, *y = (const ObjList *)b;
+        if (x->len != y->len) return false;
+        for (uint32_t i = 0; i < x->len; i++)
+            if (!same_slot(x->items[i], x->tags[i], y->items[i], y->tags[i])) return false;
+        return true;
+    }
+    case OBJ_CLOSURE: {
+        const ObjClosure *x = (const ObjClosure *)a, *y = (const ObjClosure *)b;
+        if (x->fn != y->fn || x->nup != y->nup) return false;
+        for (uint32_t i = 0; i < x->nup; i++)
+            if (!same_slot(x->up[i], x->tags[i], y->up[i], y->tags[i])) return false;
+        return true;
+    }
+    case OBJ_MAP: { /* the live entries in order, each found by its key */
+        const ObjMap *x = (const ObjMap *)a;
+        ObjMap *y = (ObjMap *)b;
+        if (x->count != y->count) return false;
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < x->nentries; i++) {
+            const MapEntry *e = &x->entries[i];
+            if (!e->live) continue;
+            while (k < y->nentries && !y->entries[k].live) k++;
+            if (k == y->nentries) return false;
+            MapEntry *f = &y->entries[k++];
+            if (!same_slot(e->key, e->ktag, f->key, f->ktag) || !same_slot(e->val, e->vtag, f->val, f->vtag)) return false;
+            if (map_find(y, f->key, f->ktag) != f) return false;
+        }
+        return true;
+    }
+    default: return num_equal(a, b);
+    }
+}
+
+/* Whether b is a copy of a: the same objects with the same contents, joined
+ * in the same way, and none of them a's own. */
+static bool same_graph(const Obj *a, const Obj *b) {
+    npairs = 0;
+    if (!pair_up(a, b)) return false;
+    for (int i = 0; i < npairs; i++)
+        if (!same_object(pair[i].a, pair[i].b)) return false;
+    return true;
+}
+
+/* Fresh garbage, into every hole a collection left. */
+static void litter(Process *p, int n) {
+    for (int i = 0; i < n; i++) {
+        ObjArray *a = array_new(p, T_I64, rnd(40) ? rnd(20) : rnd(300));
+        memset(a->data, 0xEE, a->len * sizeof(Word));
+    }
+}
+
+static void test_messages(int graphs) {
+    struct_def_init_refs(&unit_def);
+    VM *vm = vm_new();
+    vm->gc_verify = true;
+    Process *a = proc_new(vm), *b = proc_new(vm), *f = fragment(vm);
+    int bad = 0, in_block = 0;
+    for (int i = 0; i < graphs && bad < 5; i++) {
+        rnd_state = (uint64_t)i;
+        Obj *root = rnd_graph(a);
+        bool direct = i % 4 == 3; /* a spawn's argument: into the heap itself */
+        uint64_t before = b->heap_bytes;
+        Obj *copy = direct ? msg_copy(a, b, (Word){.r = root}, T_R).r : deliver(a, f, b, (Word){.r = root}).r;
+        bool ok = same_graph(root, copy);
+        uint64_t bytes = 0; /* what the copy's objects take is what the heap was charged */
+        for (int k = 0; k < npairs; k++) bytes += obj_footprint(pair[k].b);
+        CHECK(!ok || b->heap_bytes - before == bytes, "graph %d: %llu bytes charged for %llu", i,
+              (unsigned long long)(b->heap_bytes - before), (unsigned long long)bytes);
+        for (int k = 0; k < npairs; k++) in_block += pair[k].b->slab != 0;
+        int64_t h = handle_new(b, copy);
+        for (int round = 0; round < 4 && ok; round++) { /* minor and major collections, the holes reused after each */
+            b->gc_major_req = round == 1;
+            gc_collect(b);
+            litter(b, 100);
+            ok = same_graph(root, copy);
+        }
+        CHECK(ok, "graph %d: its copy differs", i);
+        if (!ok) bad++;
+        /* the same growth of each, out of the block */
+        for (int k = 0; k < npairs && ok; k++) {
+            for (int side = 0; side < 2; side++) {
+                Process *p = side ? b : a;
+                Obj *o = (Obj *)(side ? pair[k].b : pair[k].a);
+                for (int n = 0; n < 1 + k % 40; n++) {
+                    Word w = {.i = n + 1000};
+                    if (o->kind == OBJ_LIST) list_push(p, (ObjList *)o, w, T_I64);
+                    if (o->kind == OBJ_MAP) map_set(p, (ObjMap *)o, w, T_I64, w, T_I64);
+                    if (o->kind == OBJ_BYTES) bytes_append(p, (ObjBytes *)o, "grown", 5);
+                }
+            }
+        }
+        for (int round = 0; round < 3 && ok; round++) {
+            b->gc_major_req = round == 1;
+            gc_collect(b);
+            litter(b, 100);
+            ok = same_graph(root, copy);
+            CHECK(ok, "graph %d: its copy differs once grown", i);
+        }
+        handle_free(b, h);
+        if (i % 16 == 15) { /* (or some of the next copies share a heap with these) */
+            b->gc_major_req = a->gc_major_req = true;
+            gc_collect(b);
+            gc_collect(a);
+            CHECK(b->heap_bytes == 0, "graph %d: %llu bytes left of nothing", i, (unsigned long long)b->heap_bytes);
+            CHECK(!b->blocks, "graph %d: a block is still young", i);
+        }
+    }
+    CHECK(!vm->slabs || in_block > graphs * 5, "only %d objects were in blocks", in_block);
+    proc_free(f);
+    proc_free(b);
+    proc_free(a);
+    vm_free(vm);
+}
+
+/* A message of more small objects than a block holds: the others come as
+ * objects of their own. */
+static void test_huge_message(void) {
+    VM *vm = vm_new();
+    Process *a = proc_new(vm), *b = proc_new(vm), *f = fragment(vm);
+    enum { N = 12000, LEN = 200 };
+    ObjList *l = list_new(a, N);
+    for (int i = 0; i < N; i++) {
+        ObjArray *e = array_new(a, T_I64, LEN);
+        for (int k = 0; k < LEN; k++) e->data[k].i = i;
+        list_push(a, l, (Word){.r = &e->h}, T_R);
+    }
+    ObjList *c = deliver(a, f, b, (Word){.r = &l->h}).r;
+    int64_t h = handle_new(b, &c->h);
+    for (int round = 0; round < 2; round++) {
+        int block = 0, bad = 0;
+        for (int i = 0; i < N; i++) {
+            const ObjArray *e = c->items[i].r;
+            block += e->h.slab != 0;
+            for (int k = 0; k < LEN; k++) bad += e->data[k].i != i;
+        }
+        CHECK(!bad, "%d numbers of a huge message changed", bad);
+        CHECK(!vm->slabs || (block > N / 2 && block < N), "%d of %d objects in the block", block, N);
+        gc_collect(b);
+    }
+    handle_free(b, h);
+    b->gc_major_req = true;
+    gc_collect(b);
+    CHECK(b->heap_bytes == 0 && b->chunk_bytes == 0, "%llu bytes left of a huge message", (unsigned long long)b->chunk_bytes);
+    proc_free(f);
+    proc_free(b);
+    proc_free(a);
+    vm_free(vm);
+}
+
+/* A receiver keeps up with its messages: the blocks of those it has dropped
+ * are freed, and one it still holds a string of goes when that does. */
+static void test_blocks_freed(void) {
+    VM *vm = vm_new();
+    if (!vm->slabs) { /* (AddressSanitizer: every object from malloc) */
+        vm_free(vm);
+        return;
+    }
+    Process *a = proc_new(vm), *b = proc_new(vm), *f = fragment(vm);
+    ObjList *l = list_new(a, 4);
+    for (int i = 0; i < 30; i++) list_push(a, l, (Word){.r = &str_new(a, "a string of some length", 23)->h}, T_R);
+    int64_t kept = 0;
+    uint64_t most = 0;
+    for (int i = 0; i < 5000; i++) {
+        ObjList *c = deliver(a, f, b, (Word){.r = &l->h}).r;
+        CHECK(((Obj *)c->items[0].r)->slab && c->h.slab, "message %d is not in a block", i);
+        if (i == 100) kept = handle_new(b, c->items[7].r);
+        if (b->gc_pending) gc_collect(b);
+        if (b->chunk_bytes > most) most = b->chunk_bytes;
+    }
+    CHECK(most < 1 << 20, "%llu bytes of blocks at once", (unsigned long long)most);
+    gc_collect(b);
+    for (int i = 0; i < 20; i++) { /* a minor collection takes off just what the message had added */
+        uint64_t before = b->heap_bytes, majors = b->gc_majors;
+        deliver(a, f, b, (Word){.r = &l->h});
+        CHECK(b->heap_bytes > before, "a message of no bytes");
+        gc_collect(b);
+        CHECK(b->gc_majors == majors, "not a minor collection");
+        CHECK(b->heap_bytes == before, "%llu bytes after a dropped message, not %llu", (unsigned long long)b->heap_bytes,
+              (unsigned long long)before);
+    }
+    b->gc_major_req = true;
+    gc_collect(b);
+    CHECK(b->chunk_bytes > 0 && b->chunk_bytes < 4096, "%llu bytes for the block kept", (unsigned long long)b->chunk_bytes);
+    CHECK(!memcmp(((ObjString *)handle_get(b, kept))->data, "a string of some length", 24), "the string kept changed");
+    handle_free(b, kept);
+    b->gc_major_req = true;
+    gc_collect(b);
+    CHECK(b->chunk_bytes == 0, "%llu bytes for nothing", (unsigned long long)b->chunk_bytes);
+    proc_free(f);
+    proc_free(b);
+    proc_free(a);
+    vm_free(vm);
+}
+
+/* Objects of every size up to GC_SMALL_MAX are in the chunks, whatever holes
+ * are left there, and one kept at each collection does not cost a chunk. */
+static void test_chunk_sizes(void) {
+    VM *vm = vm_new();
+    if (!vm->slabs) {
+        vm_free(vm);
+        return;
+    }
+    Process *p = proc_new(vm);
+    for (uint32_t n = 0; sizeof(ObjArray) + n * sizeof(Word) <= GC_SMALL_MAX + 64; n++) {
+        size_t size = sizeof(ObjArray) + n * sizeof(Word);
+        ObjArray *a = array_new(p, T_I64, n);
+        CHECK((a->h.slab != 0) == (size <= GC_SMALL_MAX), "an object of %zu bytes: %u granules", size, a->h.slab);
+        for (uint32_t i = 0; i < n; i++) CHECK(a->data[i].u == 0, "an array of %u is not zeroed", n);
+        memset(a->data, 0xEE, n * sizeof(Word));
+    }
+    int64_t h[8] = {0};
+    for (int i = 0; i < 20000; i++) {
+        ObjArray *a = array_new(p, T_I64, 34 + rnd(200)); /* 288 to 2,048 bytes and a little */
+        for (uint32_t k = 0; k < a->len; k++) CHECK(a->data[k].u == 0, "array %d is not zeroed", i);
+        for (uint32_t k = 0; k < a->len; k++) a->data[k].i = i;
+        if (!p->gc_pending) continue;
+        int k = (int)rnd(8); /* this one stays for a while */
+        if (h[k]) {
+            const ObjArray *o = (const ObjArray *)handle_get(p, h[k]);
+            for (uint32_t j = 1; j < o->len; j++) CHECK(o->data[j].i == o->data[0].i, "an array kept was written over");
+            handle_free(p, h[k]);
+        }
+        h[k] = handle_new(p, &a->h);
+        gc_collect(p);
+    }
+    CHECK(p->chunk_bytes < 4 << 20, "%llu bytes of chunks", (unsigned long long)p->chunk_bytes);
+    proc_free(p);
+    vm_free(vm);
+}
+
 int main(void) {
+    test_chunk_sizes();
+    test_blocks_freed();
+    test_huge_message();
+    test_messages(2000);
     test_doubles();
     test_lines();
     test_regex_engines(20000);

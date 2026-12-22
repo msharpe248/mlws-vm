@@ -734,6 +734,10 @@ struct Process {
     uint32_t bump_line;          /* the line of bump_chunk to look for the next hole from */
     VEC(struct Chunk *) recycle; /* the chunks with free lines, in the order to allocate into them */
     size_t recycle_i;            /* the next one: those before it were allocated into since the last collection */
+    unsigned char *over, *over_end; /* the hole that larger objects go to when they do not fit: next byte, end */
+    struct Chunk *over_chunk;    /* the chunk holding it, or NULL */
+    uint32_t over_line;          /* the line of it to look for the next from */
+    struct Chunk *blocks;        /* messages' blocks adopted since the last collection */
     struct Chunk *chunks;
     uint32_t chunk_next;         /* the size of the next chunk */
     uint64_t chunk_bytes;        /* the chunks' total size */
@@ -742,7 +746,7 @@ struct Process {
     uint64_t gc_allocated0;      /* objects_allocated at the last collection */
     uint64_t old_count;          /* the objects that survived a collection */
     uint64_t gc_live, gc_live_bytes, gc_kept_bytes; /* counted by marking: objects, their bytes, young plain bytes */
-    void *buf_free[16];          /* the same for objects' own buffers (a list's storage) */
+    void *buf_free[28];          /* the same for objects' own buffers (a list's storage) */
     struct Chunk *bchunks;
     uint32_t bchunk_next;
     uint64_t rng[4];             /* std.random's generator (util.c) */

@@ -568,7 +568,7 @@ stack costs proportionally more.
 
 ### The small-object allocator
 
-Every object up to 256 bytes comes from its process's own chunks, by bumping
+Every object up to 2 KiB comes from its process's own chunks, by bumping
 a pointer:
 
 * **Allocation** takes the next bytes of the current hole, a run of 128-byte
@@ -587,7 +587,7 @@ a pointer:
   this replaced.
 * **The dead are never visited.** A collection marks what survives and the
   lines it lies on; every other line is free for the next cycle. Only the
-  objects that own memory besides themselves (byte buffers, maps, lists
+  objects that own memory besides themselves (lists, maps and byte buffers
   whose storage is a buffer, coroutines, foreign handles) are on lists of
   their own, which a collection walks to free what the dead ones own. With
   nothing kept, a program that allocates 1.6 GB spends 1.4 ms in 20,833
@@ -596,8 +596,15 @@ a pointer:
   A list made with a capacity of up to 24 has it inside its own allocation, so
   `lnew R0, 4` is one allocation; any other list, or one that outgrows that,
   has a buffer, carved from separate chunks with a free list per size class
-  while it is small (up to 28 values), so making or growing a short list
-  calls no `malloc` either.
+  while it is small (up to 1 KiB, 113 values), so making or growing a short
+  list calls no `malloc` either. Nor does a map of up to 32 entries, or a byte
+  buffer of up to 1 KiB: a map of two keys is made in 22 ns on the M5, and took
+  32 when its table came from `malloc`.
+* **Larger objects**, of 256 bytes to 2 KiB, bump through a hole of their own
+  when the current one is too short for them. At first they took only chunks
+  with nothing in them: with one object kept at each collection no chunk was
+  ever empty, and a program holding 300 KB came to have 517 MB of chunks. A
+  hole that fits is enough, and it has 0.6.
 * **Chunks** start at 1 KiB and double up to 64 KiB, so ten thousand small
   processes stay small. Lines are 128 bytes: 64-byte lines made more, smaller
   holes and more refills, and 256-byte lines gained no more than noise. The
@@ -613,8 +620,8 @@ a pointer:
   allocated. Coroutines' data stacks are allocated the same way, at first use.
   With the stacks allocated up front, the same process took 23 KB.
 * **No sharing.** A process's objects never move to another heap: messages are
-  copied, and only the copies (built in a scratch heap that uses `malloc`) are
-  adopted by the receiver. So a process's chunks are simply freed with it. The
+  copied, and only the copies, in a block made for them, are adopted by the
+  receiver. So a process's chunks are simply freed with it. The
   object header records which allocator an object came from.
 
 `MLWSVM_NO_SLABS=1` uses `malloc` for every object instead, for comparisons:
@@ -752,7 +759,11 @@ design is in [ABI.md](ABI.md) §1.1 and at the top of `src/vm/sched.c`. In short
   way take 47 ms on 12 threads, and took 170 with the locks side by side.
 * **Heaps are never shared.** A sender copies a message into a detached block of
   objects; the receiver links the block into its own heap on its own thread. The
-  collector needs no locks. A string of 4 KiB or more is the exception: it leaves
+  collector needs no locks. All the small objects of a message are in one
+  allocation, whatever their number ([DESIGN.md §14](DESIGN.md#14-messages)). On
+  the M5, sending and receiving a list of 100 integers takes 0.13 µs, a map of 20
+  strings 0.32 and a chain of 100 lists 1.15; with an allocation for each object
+  they took 0.30, 0.55 and 2.5. A string of 4 KiB or more is the exception: it leaves
   every heap and goes by reference, so sending one costs the same at any size, with
   a count touched only as a heap gains or loses it: about 80 ns a send on the M5,
   whether the string is 5 KB, 1 MB or 20 MB.

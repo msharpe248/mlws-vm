@@ -15,8 +15,8 @@
 const char *obj_kind_name(int kind) {
     static const char *const names[] = {"null", "string", "bytes",  "array",   "struct", "list",
                                         "map",  "closure", "bigint", "decimal", "foreign", "coroutine",
-                                        "weak", "share"};
-    return kind >= 0 && kind <= OBJ_SHARE ? names[kind] : "object";
+                                        "weak", "share", "block"};
+    return kind >= 0 && kind <= OBJ_BLOCK ? names[kind] : "object";
 }
 
 static void check_len(Process *p, int64_t n, int64_t max, const char *what) {
@@ -51,9 +51,16 @@ uint32_t str_hash(ObjString *s) {
 
 ObjBytes *bytes_new(Process *p, int64_t len) {
     check_len(p, len, MAX_ELEMS, "bytes");
+    if (len > 0 && len <= BYTES_INLINE_MAX) {
+        ObjBytes *b = (ObjBytes *)gc_alloc(p, OBJ_BYTES, sizeof(ObjBytes) + (size_t)len);
+        b->data = (uint8_t *)(b + 1);
+        b->cap = b->len = (uint32_t)len;
+        return b;
+    }
     ObjBytes *b = (ObjBytes *)gc_alloc(p, OBJ_BYTES, sizeof(ObjBytes));
     if (len) {
-        b->data = xcalloc((size_t)len, 1);
+        b->data = gc_buf_alloc(p, &b->h, (size_t)len);
+        memset(b->data, 0, (size_t)len);
         b->cap = b->len = (uint32_t)len;
         gc_account(p, len);
     }
@@ -66,7 +73,13 @@ static void bytes_reserve(Process *p, ObjBytes *b, uint64_t need) {
     uint64_t nc = b->cap ? b->cap : 16;
     while (nc < need) nc *= 2;
     if (nc >= (uint64_t)MAX_ELEMS) nc = (uint64_t)MAX_ELEMS - 1;
-    b->data = xrealloc(b->data, (size_t)nc);
+    uint8_t *data = bytes_storage_inline(b) ? NULL : gc_buf_resize(&b->h, b->data, b->cap, (size_t)nc);
+    if (!data) {
+        data = gc_buf_alloc(p, &b->h, (size_t)nc);
+        if (b->cap) memcpy(data, b->data, b->cap);
+        if (!bytes_storage_inline(b)) gc_buf_free(p, &b->h, b->data, b->cap);
+    }
+    b->data = data;
     memset(b->data + b->cap, 0, (size_t)(nc - b->cap));
     uint64_t grown = nc - b->cap;
     b->cap = (uint32_t)nc; /* consistent before accounting, which may trap E_QUOTA */
@@ -121,6 +134,7 @@ ObjList *list_new(Process *p, int64_t cap) {
     ObjList *l = (ObjList *)gc_alloc(p, OBJ_LIST, sizeof(ObjList));
     if (cap) {
         l->items = gc_buf_alloc(p, &l->h, (size_t)cap * (sizeof(Word) + 1));
+        memset(l->items, 0, (size_t)cap * (sizeof(Word) + 1));
         l->tags = (uint8_t *)(l->items + cap);
         l->cap = (uint32_t)cap;
         gc_account(p, cap * (int64_t)(sizeof(Word) + 1));
@@ -140,6 +154,8 @@ static void list_reserve(Process *p, ObjList *l, uint64_t need) {
         memcpy(items, l->items, (size_t)l->len * sizeof(Word));
         memcpy(tags, l->tags, l->len);
     }
+    memset(items + l->len, 0, (size_t)(nc - l->len) * sizeof(Word));
+    memset(tags + l->len, 0, (size_t)(nc - l->len));
     if (!list_storage_inline(l)) gc_buf_free(p, &l->h, l->items, (size_t)l->cap * (sizeof(Word) + 1));
     l->items = items;
     l->tags = tags;
@@ -210,6 +226,8 @@ static uint32_t mix64(uint64_t x) {
     return (uint32_t)x;
 }
 
+uint32_t map_address_hash(const Obj *o) { return mix64((uint64_t)(uintptr_t)o); }
+
 static uint32_t key_hash(Word k, uint8_t tag) {
     switch (key_class(tag)) {
     case KC_FLOAT: {
@@ -223,7 +241,7 @@ static uint32_t key_hash(Word k, uint8_t tag) {
         Obj *o = k.r;
         if (o && o->kind == OBJ_STRING) return str_hash((ObjString *)o);
         if (o && (o->kind == OBJ_BIG || o->kind == OBJ_DEC)) return num_hash(o); /* by value */
-        return mix64((uint64_t)(uintptr_t)o);
+        return map_address_hash(o);
     }
     default: return mix64(k.u);
     }
@@ -292,31 +310,42 @@ MapEntry *map_find(ObjMap *m, Word key, uint8_t ktag) {
     return slot < 0 ? NULL : &m->entries[m->index[slot]];
 }
 
+uint32_t map_index_cap(uint32_t cap) {
+    uint32_t icap = 8;
+    while (icap < cap * 2) icap *= 2;
+    return icap;
+}
+
+void map_reindex(ObjMap *m) {
+    memset(m->index, 0xFF, (size_t)m->index_cap * sizeof(int32_t)); /* -1 */
+    uint32_t mask = m->index_cap - 1;
+    for (uint32_t i = 0; i < m->nentries; i++) {
+        uint32_t j = m->entries[i].hash & mask;
+        while (m->index[j] != -1) j = (j + 1) & mask;
+        m->index[j] = (int32_t)i;
+    }
+}
+
 /* Compact live entries into a table of `cap` entries and rebuild the index
  * (entries and index live in one contiguous allocation). */
 static void map_rebuild(Process *p, ObjMap *m, uint32_t cap) {
     size_t before = obj_footprint(&m->h);
-    uint32_t icap = 8;
-    while (icap < cap * 2) icap *= 2;
-    MapEntry *ne = xmalloc((size_t)cap * sizeof(MapEntry) + (size_t)icap * sizeof(int32_t));
-    int32_t *ni = (int32_t *)(ne + cap);
+    MapEntry *ne = gc_buf_alloc(p, &m->h, map_storage(cap));
     uint32_t n = 0;
     for (uint32_t i = 0; i < m->nentries; i++)
         if (m->entries[i].live) ne[n++] = m->entries[i];
-    free(m->entries);
+    if (!map_storage_inline(m)) gc_buf_free(p, &m->h, m->entries, map_storage(m->entry_cap));
     m->entries = ne;
     m->entry_cap = cap;
     m->nentries = n;
-    memset(ni, 0xFF, (size_t)icap * sizeof(int32_t)); /* -1 */
-    m->index = ni;
-    m->index_cap = icap;
-    uint32_t mask = icap - 1;
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t j = ne[i].hash & mask;
-        while (ni[j] != -1) j = (j + 1) & mask;
-        ni[j] = (int32_t)i;
-    }
+    m->index = (int32_t *)(ne + cap);
+    m->index_cap = map_index_cap(cap);
+    map_reindex(m);
     gc_account(p, (int64_t)obj_footprint(&m->h) - (int64_t)before);
+}
+
+void map_reserve(Process *p, ObjMap *m, uint32_t cap) {
+    if (cap) map_rebuild(p, m, cap);
 }
 
 void map_set(Process *p, ObjMap *m, Word key, uint8_t ktag, Word val, uint8_t vtag) {

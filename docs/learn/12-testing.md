@@ -506,48 +506,44 @@ save fails it".
 
 The `bgt` changed to `bge` in the worked example above was a mutant of the
 program under test, and the assertion killed it. Here is one of the VM,
-in the message copy of [chapter 7](07-processes.md). In `shallow` in
-[src/heap/copy.c](../../src/heap/copy.c), a struct's fields that are not
-references are copied by this line:
+in the message copy of [chapter 7](07-processes.md). A map key that is a struct
+is hashed by its address, and its copy has another address. So `build` in
+[src/heap/copy.c](../../src/heap/copy.c) gives such an entry a new hash, and
+notes that the map's index must be made again:
 
 ```c
-            if (!type_is_ref(s->def->types[i])) ns->fields[i] = s->fields[i];
+                if (has_address_key(e->key)) { /* (the copy itself may not be built yet) */
+                    ne->hash = map_address_hash(ne->key.r);
+                    moved = true;
+                }
 ```
 
-Delete it, so a struct sent to another process arrives with its numbers
-zeroed, and build the mutant from a copy of the tree. The test runner runs
-the repository's tests with any binary, and the module cache is keyed by
-the executable, so the mutant cannot disturb the real build's entries:
+Delete `moved = true;`, so that the index is copied as it was, and a lookup in
+the copy misses the key. Build the mutant from a copy of the tree. The test
+runner runs the repository's tests with any binary, and the module cache is
+keyed by the executable, so the mutant cannot disturb the real build's entries:
 
 ```sh
 $ mut/mlwsvm test tests examples
-FAIL tests/loader/module_processes.masm
+403 passed, 0 failed, 6 skipped (409 files)
+$ mut/build/unit
+unit.c:549: graph 0: its copy differs
+unit.c:549: graph 2: its copy differs
+unit.c:549: graph 5: its copy differs
 ...
-FAIL examples/workers.masm
-     stdout mismatch
---- expected ---
-worker 1: 25 primes in [0, 100)
-worker 2: 21 primes in [100, 200)
-worker 3: crashed with E_BOUNDS
-worker 4: 16 primes in [300, 400)
-total: 62
---- got ---
-null
-null
-worker 3: crashed with E_BOUNDS
-null
-total: 0
-
-322 passed, 2 failed, 4 skipped (328 files)
+check-unit: 6 failed
 ```
 
-The mutant is killed, but look at who killed it: a loader test and an
-example. All 30 files in `tests/processes/` and `tests/threads/` pass with
-it. [tests/processes/messages.masm](../../tests/processes/messages.masm)
-even runs this very line, since it sends a struct, but its struct's fields
-are both references, so there is no number to lose. Line coverage would
-count the line as tested; the mutant shows that nothing in the message
-tests checks what it does. [Chapter 11](11-jit-measuring.md#breaking-the-code-on-purpose)
+The mutant is killed, but look at who killed it. Every program passes, even
+[tests/processes/message_shapes.masm](../../tests/processes/message_shapes.masm),
+which sends a map with a struct for a key and looks it up at the other end: an
+entry of that map had been deleted, and such a map's index is made again anyway.
+Line coverage would count the line as tested. What finds it is a test that does
+not depend on anyone thinking of the case: `test_messages` in
+[tests/unit/unit.c](../../tests/unit/unit.c) builds random graphs of objects,
+sends them, and walks each copy beside its original, checking only the property
+that every copy must have. It is right about the first graph it tries.
+[Chapter 11](11-jit-measuring.md#breaking-the-code-on-purpose)
 describes six mutants built to check the tests of one JIT feature, one of
 which survived at first.
 

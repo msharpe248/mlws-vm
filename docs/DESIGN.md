@@ -973,7 +973,7 @@ process has. Grouped by purpose:
 |---|---|---|
 | The running context | `regs`, `rcap`, `rtop` (the register stack); `frames`, `nframes`, `fcap`, `flimit`; `stack` (a `Segment`), `sp`, `fp` | §9.2–9.5 |
 | Memory | `globals[nglobals]` (one segment per module), `old_globals`; `raw` (segments), `rawfree` | §10 |
-| The heap | `heap` (the `malloc` list), `chunks`, the hole being allocated into (`bump`, `bump_lim`, `zero_lim`, `hole_end`), `recycle`, the owner lists, `bchunks`, `buf_free[16]`, `heap_bytes`, `alloc_limit`, `next_gc`, `gc_pending`, `markstack`, `remset`; `handles`, `handle_free` | §11 |
+| The heap | `heap` (the `malloc` list), `chunks`, the hole being allocated into (`bump`, `bump_lim`, `zero_lim`, `hole_end`), the hole for larger objects (`over`), `recycle`, `blocks` (messages' blocks since the last collection), the owner lists, `bchunks`, `buf_free[28]`, `heap_bytes`, `alloc_limit`, `next_gc`, `gc_pending`, `markstack`, `remset`; `handles`, `handle_free` | §11 |
 | Exceptions | `jb` (the slice's jump buffer), `exception`, `err`, `backtrace` | §12 |
 | Messages and scheduling | `lock`; `mbox` (taken messages), `inbox` (delivered, not yet taken), `mcount`; `links`, `monitors`; `wake_at`; kill flags; `quota[6]`; `reply` | §13, §14 |
 | Native calls | `cur_native`, `in_foreign`, `native_req`, `bcall` (a call on the I/O pool), `fdwait`; `cb_base`, `pins` | §15, §17 |
@@ -1198,7 +1198,7 @@ typedef struct Obj {
 | Kind | Layout after the header | Notes |
 |---|---|---|
 | string | `len`, `hash`, bytes, NUL | Immutable. The hash (never 0: FNV-1a under 16 bytes, and for longer strings 8 bytes at a time, mixed with SplitMix64's and MurmurHash3's multipliers, folded to 32 bits) is computed when it is first a map key (0 until then), or when made for a constant, which threads share |
-| bytes | `len`, `cap`, `data *` | Mutable; the buffer grows by doubling |
+| bytes | `len`, `cap`, `data *` | Mutable; the buffer grows by doubling. One made with a length of up to 224 has its bytes inside its own allocation |
 | array | `elem` type, `len`, words | Fixed length; traced if `elem` is `r` |
 | struct | `StructDef *`, fields | The type comes from its module; fields are traced if their declared type is a reference |
 | list | `len`, `cap`, `items *`, `tags *` | Values and their tags in one block (below) |
@@ -1213,7 +1213,8 @@ typedef struct Obj {
 **Lists.** A list's storage is `cap` words followed by `cap` tag bytes. A
 list made with a capacity of up to 24 has its storage inside its own
 allocation, so `lnew R0, 4` is one allocation. Otherwise the storage is a
-buffer, which grows by doubling from 8.
+buffer, which grows by doubling from 8. A list of up to 2 KiB that arrived in a
+message has its storage inside it too, as a map and a byte buffer do.
 
 **Maps** follow the compact design CPython uses:
 
@@ -1247,7 +1248,7 @@ entries: dense, in insertion order        index: power of two, open addressing
 
 Every object is made by `gc_alloc(p, kind, size)`:
 
-* **Up to 256 bytes**, from the process's own chunks, by bumping a pointer.
+* **Up to 2 KiB** (`GC_SMALL_MAX`), from the process's own chunks, by bumping a pointer.
   A chunk is divided into lines of 128 bytes, each with a mark byte, which
   a collection sets when an object on that line survives it (an object may
   span lines). The runs of unmarked lines are the *holes*. The allocator
@@ -1257,13 +1258,21 @@ Every object is made by `gc_alloc(p, kind, size)`:
   64 KiB, so a small process stays small. A hole is zeroed 2 KiB at a time,
   ahead of the allocator, not object by object. There is no lock and no
   `malloc`.
+* **More than 256 bytes** that do not fit the current hole go to a second one
+  (`over_alloc`), which is kept for them, as Immix does with its overflow
+  blocks: passing over small holes to find room for one large object would
+  waste them. The next 16 chunks are looked at for a hole that fits, then a
+  new chunk is made.
 * **Larger objects** come from `malloc`, on the process's `heap` list.
-* **Buffers** an object owns (a list's storage) come from separate buffer
-  chunks, with a free list for each of 16 size classes of 16 bytes, while
-  they are small and the object itself came from a chunk.
+* **Buffers** an object owns (a list's storage, a map's table, a byte buffer's
+  bytes) come from separate buffer chunks while they are of up to 1 KiB and the
+  object itself came from a chunk, with a free list for each size class: 16
+  bytes apart up to 256, then 64 apart.
+* **Messages.** The small objects of a message arrive in one block, which is a
+  chunk of its own, of just their size (§14).
 * **Owners.** An object in the chunks that owns memory besides itself is on
-  an owner list (`OBJF_OWNS`): byte buffers, maps, foreign handles and
-  coroutines from the start, and a list when it first gets a buffer. A
+  an owner list (`OBJF_OWNS`): foreign handles and coroutines from the start,
+  and a list, a map or a byte buffer when it first gets a buffer. A
   collection walks these lists to free what the dead ones own (§11.5).
 
 The fast path is inline (heap.h): an object that owns nothing and ends at
@@ -1391,6 +1400,9 @@ touched again: its lines are free once no survivor is on them.
 * **A major collection** walks every owner and the whole `malloc` list the
   same way, and `heap_bytes` becomes the bytes marking counted. Every chunk
   is checked for free lines.
+* **A message's block** that no survivor is in is freed, by the first
+  collection after it arrived or by a later major one. A block of 512 bytes or
+  more that is kept has its free lines allocated into, like any chunk.
 
 The chunks with free lines are the allocator's next ones, those used most
 recently first. Under `--gc-stress` the free lines are filled with a garbage
@@ -1787,15 +1799,15 @@ first has finished, counting it among those stopped, so neither waits on the oth
  ─────────────────────                              ──────────
  send pid, value
    pin(R); check it is alive and its mailbox is under quota; unlock
-   copy the value into W's scratch process (W.frag)      (§11: msg_copy)
-     → InMsg { value, tag, objects (a detached list), bytes, count }
+   copy the value into W's scratch process (W.frag)      (msg_copy)
+     → InMsg { value, tag, objects (a detached list: a block, and the large ones), bytes, count }
    pin(R) again (it may have ended meanwhile)
    push the InMsg on R.inbox; R.mcount++
    if R is WAITING: ready it, on W's queue
    unlock R
                                          when R next runs (or at recv):
                                            under R's lock, for each InMsg:
-                                             gc_adopt: splice its objects onto R.heap, charge the bytes
+                                             gc_adopt: link the block among R's chunks and the rest onto R.heap, charge the bytes
                                              append {value, tag} to R.mbox
                                          recv: read the oldest message as the destination's type
                                            (a mismatch traps E_TYPE and leaves it)
@@ -1806,6 +1818,17 @@ first has finished, counting it among those stopped, so neither waits on the oth
   never collected; the receiver adopts the finished list on its own thread.
   A callback from a blocking C call sends from an I/O thread, which has a
   scratch process of its own (`tls_io_frag`).
+* **Planned, then built.** `msg_copy` (copy.c) first walks the value, breadth
+  first, giving each object its place and listing where every reference will
+  point, in the order it reads them. Then it allocates one block for all the
+  small objects (up to 2 KiB each, 16 MiB in all) and an object for each larger
+  one, and goes through them again in the same order, filling each in and taking
+  its references from the list. So a message of a thousand small objects is one
+  `malloc` and, once dropped, one `free`, its objects lie in the order they are
+  reached, and only the plan can trap, before anything is allocated. In the
+  block a list's storage, a map's table and a byte buffer's bytes are right
+  after their object. A map's table is copied as it is, except that keys hashed
+  by their address get new hashes, and a table with deleted entries is compacted.
 * **The copy happens outside any lock.** It may trap (a pointer or a
   foreign handle cannot be sent), and a trap must not leave a lock held.
   `frag_reset` frees whatever a trapped copy left behind.

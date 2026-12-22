@@ -175,36 +175,49 @@ recursive copy wrong:
 
 The fix is the one a copying garbage collector uses (its *forwarding
 pointers*): remember, for each object already copied, where its copy is.
-`msg_copy` in [src/heap/copy.c](../../src/heap/copy.c) keeps a hash map
+`msg_copy` in [src/heap/copy.c](../../src/heap/copy.c) keeps a hash table
 from each original to its copy, and a worklist instead of recursion, so a
-deep structure cannot overflow the C stack. `shallow` copies one object
-without its references, or returns the copy already made:
+deep structure cannot overflow the C stack.
+
+It does so in two passes, so that a message needs one allocation, not one for
+each object. The first pass only plans. `plan` gives an object its place, an
+offset in a block that does not exist yet, or returns the place it already has:
 
 ```c
-static Obj *shallow(Process *from, Process *to, struct CopyState *cs, Obj *o) {
-    if (!o || (o->flags & OBJF_IMMORTAL)) return o;
-    Obj *c = map_lookup(cs, o);
-    if (c) return c;
-    switch (o->kind) {
-    case OBJ_STRING: {
-        ObjString *s = (ObjString *)o;
-        c = &str_new(to, s->data, s->len)->h;
-        break;
+static Place plan(Process *from, Process *to, struct CopyState *cs, Obj *o) {
+    if (!o) return 0;
+    if (o->kind == OBJ_STRING && gc_share(from, to, (ObjString *)o)) return (Place)o;
+    if (o->flags & OBJF_IMMORTAL) return (Place)o;
+    if ((cs->n + 1) * 2 > cs->cap) table_grow(cs);
+    CopySlot *s = table_slot(cs, o);
+    if (s->gen == cs->gen) return s->to;
+    size_t size = copy_size(from, o), n = (size + 15) & ~(size_t)15;
+    Place at;
+    if (from->vm->slabs && size <= GC_SMALL_MAX && cs->used + n <= GC_BLOCK_MAX) {
+        at = (Place)cs->used | IN_BLOCK;
+        cs->used += n;
+        cs->bytes += size;
+    } else {
+        at = (Place)cs->large.n << 2 | LARGE;
+        VEC_PUSH(cs->large, o);
     }
-    ...
-    case OBJ_FOREIGN:
-        refuse(from, "E_TYPE", "foreign handles cannot be sent to another process (they are process-local)");
-    ...
-    }
-    map_insert(cs, o, c);
-    CopyPair pr = {o, c};
+    *s = (CopySlot){o, at, cs->gen};
+    cs->n++;
+    CopyPair pr = {o, at, size};
     VEC_PUSH(cs->work, pr);
-    return c;
+    return at;
 }
 ```
 
-`msg_copy` then pops pairs off the worklist and fills in each copy's
-references by calling `shallow` on each one, until the worklist is empty.
+`msg_copy` goes through the worklist from its start, planning what each
+object refers to (which adds to its end), and writes down the place of every
+reference it meets. Then it knows the size of the block, allocates it, and
+goes through the same objects in the same order to fill in the copies
+(`build`). Each reference is the next one written down, so the second pass
+looks nothing up. A large object is not worth moving into the block, and is
+allocated on its own. `copy_size` is where an object that cannot be sent is
+found, so a trap comes before anything has been allocated.
+
 Immortal objects (constant-pool strings) are shared, since nothing can
 change them. Raw pointers, foreign handles and coroutines belong to one
 process and trap `E_TYPE` in the sender (`refuse`; for the debugger,
@@ -237,11 +250,14 @@ void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag) {
 }
 ```
 
-The result is an `InMsg`: the value plus a detached list of the objects
-the copy made. `push_locked` appends it to the receiver's `inbox` and, if
+The result is an `InMsg`: the value plus a detached list of what the copy
+allocated: the block, and any large objects. `push_locked` appends it to the receiver's `inbox` and, if
 the receiver is waiting, makes it ready. When the receiver next runs, on
 its own thread, `take_inbox_locked` moves each message into its mailbox
-(`mbox`), and `gc_adopt` splices the message's objects onto its heap. So
+(`mbox`), and `gc_adopt` makes the message's memory part of its heap. The
+block has the layout of one of the receiver's own chunks
+([chapter 5](05-memory-and-gc.md#allocation-bumping-into-free-lines)), so the
+collector treats it as one, and frees it whole when nothing in it is alive. So
 the sender never writes into the receiver's heap, and the receiver
 never reads the sender's. BEAM does something similar with its heap
 fragments, but only when the receiver's heap is busy; MLWSVM always does
@@ -798,7 +814,7 @@ slice before it reads the table
 |---|---|
 | The process | `struct Process` in [src/vm/vm.h](../../src/vm/vm.h); `proc_new`, `proc_start`, `proc_run_slice` in [src/vm/process.c](../../src/vm/process.c) |
 | Spawn, send, receive | `OP_SPAWN`, `OP_SEND`, `OP_RECV` in [src/vm/generic.inc](../../src/vm/generic.inc); `mbox_take`, `spawn_watch` in [src/vm/interp.c](../../src/vm/interp.c) |
-| The deep copy | `msg_copy`, `shallow` in [src/heap/copy.c](../../src/heap/copy.c); `gc_adopt` in [src/heap/gc.c](../../src/heap/gc.c) |
+| The deep copy | `msg_copy`, `plan`, `build` in [src/heap/copy.c](../../src/heap/copy.c); `gc_adopt` in [src/heap/gc.c](../../src/heap/gc.c) |
 | Slices | `NEXT`, `h_slice`, `run_loop` in [src/vm/interp.c](../../src/vm/interp.c) |
 | The scheduler | `worker_loop`, `after_slice`, `take`, `steal`, `ready_locked`, `idle`, `timers_service`, `sched_send`, `finish` in [src/vm/sched.c](../../src/vm/sched.c) |
 | Waiting for I/O | `native_wait_fd` in [src/native/extapi.c](../../src/native/extapi.c); `OP_NCALL` in generic.inc; `wait_for_fd`, `poll_main`, `io_main` in sched.c |

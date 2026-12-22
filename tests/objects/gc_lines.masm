@@ -2,8 +2,7 @@
 ; collection marks the lines its surviving objects lie on, and the allocator
 ; then bump-allocates into the holes, the runs of lines no survivor is on,
 ; without touching the dead objects there again. Here long-lived arrays of
-; every size the chunks hold (32 to 256 bytes, most spanning two or three
-; lines) and one just too big for them (264 bytes, from malloc) are kept
+; 32 to 264 bytes, most spanning two or three lines, are kept
 ; among many dead ones, through many minor collections and several of the
 ; whole heap, so that later objects go into the holes between them; and an
 ; old object is given a young string, made in such a hole, at every step.

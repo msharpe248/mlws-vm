@@ -399,12 +399,13 @@ and counted in each holder's heap (`gc.shared_bytes`).
   heap when what has survived has doubled, or as a heap quota approaches.
   `gc.collect` requests one of the whole heap. Weak references, weak maps and
   finalizers: [STDLIB.md](STDLIB.md#weak-references-and-finalizers).
-* **Allocation.** Objects of up to 256 bytes are bump-allocated from the
+* **Allocation.** Objects of up to 2 KiB are bump-allocated from the
   process's own chunks, into the lines no surviving object is on; larger
   ones use `malloc`. A list keeps its values and their type tags in one block: inside
   the list's own allocation if it is made with a capacity of up to 24
   (`lnew R0, 4`), otherwise a buffer, which also comes from the process's
-  chunks while it is small. `MLWSVM_NO_SLABS=1`
+  chunks while it is small, as a map's table and a byte buffer's bytes do.
+  `MLWSVM_NO_SLABS=1`
   allocates every object and buffer with `malloc` (as do AddressSanitizer
   builds).
 * **Safepoints.** Collections happen only *between* instructions. During one
