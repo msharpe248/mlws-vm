@@ -2,6 +2,6 @@
 #ifndef MLWSVM_VERSION_H
 #define MLWSVM_VERSION_H
 
-#define MLWSVM_VERSION "0.30.2"
+#define MLWSVM_VERSION "0.31.0"
 
 #endif
