@@ -214,7 +214,7 @@ check-regex: $(BIN)
 
 # What no program can see from inside, in C against the VM's own functions.
 $(BUILD)/unit$(EXE): tests/unit/unit.c $(BUILD)/libmlwsvm.a
-	$(CC) $(WARN) $(CFLAGS) $(LDFLAGS) -o $@ $< $(BUILD)/libmlwsvm.a $(LIB_LIBS)
+	$(CC) $(WARN) $(FPMATH) $(CFLAGS) $(LDFLAGS) -o $@ $< $(BUILD)/libmlwsvm.a $(LIB_LIBS)
 check-unit: $(BUILD)/unit$(EXE)
 	./$(BUILD)/unit$(EXE)
 

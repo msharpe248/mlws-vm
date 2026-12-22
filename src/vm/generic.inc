@@ -159,7 +159,7 @@
             Loc d;
             loc_of(CX, &ops[0], type_size(T), &d);
             Word a = rd(CX, &ops[1], T), b = rd(CX, &ops[2], T), z = rd(CX, &ops[3], T), r;
-            r.f = canon_float(T, fma(a.f, b.f, z.f));
+            r.f = canon_float(T, arith_fma(a.f, b.f, z.f));
             wr_loc(CX, &d, T, r);
             break;
         }

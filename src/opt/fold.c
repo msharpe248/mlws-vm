@@ -161,7 +161,7 @@ static bool evaluate(const CState *s, const Insn *in, CVal *res, MlwsType *rt) {
     case OP_FMA:
         if (!type_is_float(t) || !val_of(s, &ops[1], t, &a) || !val_of(s, &ops[2], t, &b) || !val_of(s, &ops[3], t, &c))
             return false;
-        res->w.f = canon_float(t, fma(a.w.f, b.w.f, c.w.f));
+        res->w.f = canon_float(t, arith_fma(a.w.f, b.w.f, c.w.f));
         return true;
     case OP_SEQ: case OP_SNE: case OP_SLT: case OP_SLE: case OP_SGT: case OP_SGE:
         *rt = T_B;

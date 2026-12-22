@@ -10,6 +10,15 @@
 
 #include "opcodes.h"
 
+/* x * y + z rounded once. OpenBSD's fma rounds twice if the result is
+ * subnormal, unlike the processor's instruction, which the JIT uses. */
+double fma_exact(double x, double y, double z);
+#ifdef __OpenBSD__
+#define arith_fma fma_exact
+#else
+#define arith_fma fma
+#endif
+
 static inline uint64_t arith_width_mask(MlwsType t) {
     int bits = type_bits(t);
     return bits == 64 ? ~(uint64_t)0 : (((uint64_t)1 << bits) - 1);

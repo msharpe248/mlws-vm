@@ -1167,7 +1167,8 @@ static uint32_t dfa_state(const Regex *re, Dfa *d, const uint32_t *list, uint32_
     h %= DFA_HASH;
     for (uint32_t id = d->hash[h]; id; id = d->states.v[id].next) {
         const DState *t = &d->states.v[id];
-        if (t->n == n && t->ctx == ctx && t->matched == matched && !memcmp(d->places.v + t->off, list, n * sizeof *list)) return id;
+        if (t->n == n && t->ctx == ctx && t->matched == matched && (!n || !memcmp(d->places.v + t->off, list, n * sizeof *list)))
+            return id;
     }
     size_t bytes = (d->trans.n + d->ncols + d->places.n + n) * sizeof(uint32_t) + (d->states.n + 1) * sizeof(DState);
     if (bytes > DFA_MAX_BYTES || (re->engines & REGEX_TINY && d->states.n > 6)) return UINT32_MAX;
@@ -1322,7 +1323,7 @@ start:
                 since = i;
                 DState st = d->states.v[row / d->ncols];
                 uint32_t *list = d->list; /* (which dfa_step is done with) */
-                memcpy(list, d->places.v + st.off, st.n * sizeof *list);
+                if (st.n) memcpy(list, d->places.v + st.off, st.n * sizeof *list);
                 dfa_clear(d);
                 row = dfa_state(re, d, list, st.n, st.ctx, st.matched) * d->ncols;
                 continue;

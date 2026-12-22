@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include "../../src/core/common.h"
+#include "../../src/core/arith.h"
 #include "../../src/core/crc32.h"
 #include "../../src/core/regex.h"
 #include "../../src/core/sha256.h"
@@ -754,7 +755,60 @@ static void test_hashes(void) {
     printf("check-unit: SHA-256 with %s\n", sha256_has_hw() ? "the processor's instructions" : "plain C alone");
 }
 
+/* ---- fma ----
+ *
+ * The one written in integers, which stands in for a C library's that rounds
+ * twice, against the library's own where that is right: at the edges, and for
+ * random numbers whose product and sum are near each other, cancel, overflow
+ * or are subnormal. */
+static double from_bits(uint64_t u) {
+    double d;
+    memcpy(&d, &u, 8);
+    return d;
+}
+
+static uint64_t fma_check(double x, double y, double z) {
+    double got = fma_exact(x, y, z);
+    uint64_t g;
+    memcpy(&g, &got, 8);
+#ifndef __OpenBSD__
+    double want = fma(x, y, z);
+    CHECK((got != got && want != want) || !memcmp(&got, &want, 8), "fma(%a, %a, %a) is %a, not %a", x, y, z, want, got);
+#endif
+    return g;
+}
+
+static void test_fma(void) {
+    static const double EDGES[] = {0.0, -0.0, 5e-324, -5e-324, 1e-323, 2.2250738585072014e-308, 2.225073858507201e-308, 0.5,
+        0.49999999999999994, 1.0, -1.0, 1.0000000000000002, 1.5, -1.5, 9007199254740991.0, 1e300, 1.7976931348623157e308,
+        -1.7976931348623157e308, 1.4916681462400413e-154, 1.3407807929942596e154, INFINITY, -INFINITY, NAN};
+    enum { N = sizeof EDGES / sizeof *EDGES };
+    for (int i = 0; i < N * N * N; i++) fma_check(EDGES[i % N], EDGES[i / N % N], EDGES[i / N / N]);
+    /* Known: just under 1.5, and just over 0.5, of the smallest double. */
+    double tiny = 5e-324;
+    CHECK(fma_check(tiny, 0.49999999999999994, tiny) == 1, "just under 1.5 of the smallest double");
+    CHECK(fma_check(tiny, 0.5, tiny) == 2, "1.5 of the smallest double, to even");
+    CHECK(fma_check(tiny, 0.5000000000000001, 0.0) == 1 && fma_check(tiny, 0.5, 0.0) == 0, "about half of the smallest double");
+    rnd_state = 1;
+    for (int i = 0; i < 2000000; i++) {
+        uint64_t u[3];
+        for (int k = 0; k < 3; k++) {
+            u[k] = (uint64_t)rnd(1u << 30) << 34 ^ (uint64_t)rnd(1u << 30) << 12 ^ rnd(1u << 12);
+            if (rnd(4) == 0) u[k] &= ~(uint64_t)0 << rnd(53); /* few bits: ties */
+        }
+        double x = from_bits(u[0]), y = from_bits(u[1]), z = from_bits(u[2]);
+        if (i & 1) { /* z about as large as the product, or its negative, or near the smallest */
+            int e = (int)rnd(8) ? (int)rnd(240) - 120 : 0;
+            y = ldexp(frexp(y, &(int){0}), i & 2 ? (int)rnd(2000) - 1000 : -1040 - (int)rnd(60));
+            x = ldexp(frexp(x, &(int){0}), i & 2 ? 0 : (int)rnd(40));
+            z = i & 4 ? ldexp(-x * y, e / 60) : ldexp(frexp(z, &(int){0}), ilogb(x * y == 0 || !isfinite(x * y) ? 1e-300 : x * y) + e);
+        }
+        fma_check(x, y, z);
+    }
+}
+
 int main(void) {
+    test_fma();
     crc32_init();
     test_hashes();
     test_chunk_sizes();
