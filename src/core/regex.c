@@ -1370,7 +1370,7 @@ static int search(Run *r, size_t start, int64_t *caps, bool test) {
     /* What is anchored starts in one place, so there is only the end to find, and groups need the backtracker after. */
     size_t alone = re->anchored && re->groups ? SHORT_ANCHORED : SHORT_TEXT;
     if (!dfa || (r->n - start <= alone && !(re->engines & REGEX_DFA_FIRST))) return span_search(r, start, r->n, caps);
-    Span sp;
+    Span sp = {0};
     int got = dfa_search(r, start, test, &sp);
     if (got == DFA_GAVE_UP) return pike_search(r, sp.from, r->n, caps);
     if (got != REGEX_MATCH || test) return got;

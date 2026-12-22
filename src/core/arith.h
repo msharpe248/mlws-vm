@@ -54,13 +54,13 @@ static inline Word arith_binop(int op, MlwsType t, Word a, Word b) {
 }
 
 static inline int arith_popcount64(uint64_t v) {
-    int n = 0;
-    while (v) {
-        v &= v - 1;
-        n++;
-    }
-    return n;
+    v -= (v >> 1) & 0x5555555555555555u; /* (no builtin: a library call where the target has no instruction) */
+    v = (v & 0x3333333333333333u) + ((v >> 2) & 0x3333333333333333u);
+    v = (v + (v >> 4)) & 0x0F0F0F0F0F0F0F0Fu;
+    return (int)((v * 0x0101010101010101u) >> 56);
 }
+static inline int arith_clz64(uint64_t v) { return v ? __builtin_clzll(v) : 64; }
+static inline int arith_ctz64(uint64_t v) { return v ? __builtin_ctzll(v) : 64; }
 
 static inline Word arith_unop(int op, MlwsType t, Word a) {
     Word r;
@@ -85,18 +85,8 @@ static inline Word arith_unop(int op, MlwsType t, Word a) {
     case OP_ABS: r.u = (type_is_signed(t) && a.i < 0) ? 0 - a.u : a.u; break;
     case OP_NOT: r.u = t == T_B ? (uint64_t)(a.u == 0) : ~a.u; break;
     case OP_POPCNT: r.i = arith_popcount64(v); break;
-    case OP_CLZ: {
-        int n = 0;
-        for (int i = bits - 1; i >= 0 && !((v >> i) & 1); i--) n++;
-        r.i = n;
-        break;
-    }
-    case OP_CTZ: {
-        int n = 0;
-        while (n < bits && !((v >> n) & 1)) n++;
-        r.i = n;
-        break;
-    }
+    case OP_CLZ: r.i = arith_clz64(v) - (64 - bits); break;
+    case OP_CTZ: r.i = v ? arith_ctz64(v) : bits; break;
     default: { /* BSWAP */
         uint64_t out = 0;
         int bytes = bits / 8;

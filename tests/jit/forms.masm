@@ -8,8 +8,7 @@
 ; the 64-bit limits; shifts by counts past 63 (taken modulo 64); division
 ; and remainder by constants of either sign (C's truncation); the float
 ; operations, sqrt, neg and abs, with -0.0 and NaN; conversions and bit
-; casts; compares into registers (the integer ones generic instructions the
-; JIT compiles itself) and branches, signed, unsigned and float (a
+; casts; compares into registers and branches, signed, unsigned and float (a
 ; NaN compares false, except for "not equal"); a jump table, in range and
 ; out of it; and a block with more live registers than the register cache
 ; has machine registers.
@@ -24,7 +23,7 @@
 ; expect-jit: compiled compare 22
 ; expect-jit: compiled branches 32
 ; expect-jit: compiled table 9
-; expect-jit: compiled spill 74
+; expect-jit: compiled spill 75
 ; expect-stdout: ints 9223372036854775803 9223372036853775802 -2000017 4000068000289
 ; expect-stdout: shifts 81985529216486895 6230900220451880960 0 3952824732037017344
 ; expect-stdout: divs -14 -2 14 -2 -25 -3 -3 0 -14
@@ -131,7 +130,7 @@
 
 ; Compares into a register: signed, unsigned, float, references.
 .func compare(i64 a, i64 b, f64 x, f64 y, ref s) -> (i64, i64, i64, i64)
-    slt I2, a, b                       ; (generic: no quickened form, compiled from its operands)
+    slt I2, a, b                       
     sle I3, a, a
     sgt I4, b, a
     sge.u64 I5, a, b                   ; -1 as unsigned is the largest

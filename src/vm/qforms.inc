@@ -887,3 +887,131 @@
             RELOAD();
             NEXT;
         }
+        /* ---- M131: what still ran on the general path ---- */
+#define X(N, op_)                                                             \
+        QCASE(Q_##N##_III) { int64_t a = IR(1), b = IR(2); IR(0) = a op_ b ? a : b; NEXT; } \
+        QCASE(Q_##N##_IIK) { int64_t a = IR(1), b = in->k.i; IR(0) = a op_ b ? a : b; NEXT; } \
+        QCASE(Q_##N##_II) { int64_t a = IR(0), b = IR(1); IR(0) = a op_ b ? a : b; NEXT; } \
+        QCASE(Q_##N##_IK) { int64_t a = IR(0), b = in->k.i; IR(0) = a op_ b ? a : b; NEXT; }
+        QMINMAX_OPS(X)
+#undef X
+/* (by 0, a trap, and by -1, which can overflow: the generic form's) */
+#define X(N, op_)                                                             \
+        QCASE(Q_##N##_III) {                                                  \
+            int64_t b = IR(2);                                                \
+            if (__builtin_expect((uint64_t)b + 1 <= 1, 0)) GENERIC();         \
+            IR(0) = IR(1) op_ b;                                              \
+            NEXT;                                                             \
+        }                                                                     \
+        QCASE(Q_##N##_II) {                                                   \
+            int64_t b = IR(1);                                                \
+            if (__builtin_expect((uint64_t)b + 1 <= 1, 0)) GENERIC();         \
+            IR(0) = IR(0) op_ b;                                              \
+            NEXT;                                                             \
+        }
+        QDIVREM_OPS(X)
+#undef X
+#define X(N, e)                                                               \
+        QCASE(Q_I##N##_I) { int64_t a = IR(0); IR(0) = e; NEXT; }              \
+        QCASE(Q_I##N##_II) { int64_t a = IR(1); IR(0) = e; NEXT; }
+        QIUNARY_OPS(X)
+#undef X
+#define X(N, op_)                                                             \
+        QCASE(Q_##N##_III) IR(0) = IR(1) op_ IR(2); NEXT;                      \
+        QCASE(Q_##N##_IIK) IR(0) = IR(1) op_ in->k.i; NEXT;
+        QSET_OPS(X)
+#undef X
+#define W(v) ((uint32_t)(v))
+#define X(N, op_)                                                             \
+        QCASE(Q_W##N##_III) IR(0) = (int32_t)(W(IR(1)) op_ W(IR(2))); NEXT;    \
+        QCASE(Q_W##N##_IIK) IR(0) = (int32_t)(W(IR(1)) op_ W(in->k.i)); NEXT;  \
+        QCASE(Q_W##N##_II) IR(0) = (int32_t)(W(IR(0)) op_ W(IR(1))); NEXT;     \
+        QCASE(Q_W##N##_IK) IR(0) = (int32_t)(W(IR(0)) op_ W(in->k.i)); NEXT;
+        QARITH_OPS(X)
+#undef X
+#define X(N, op_)                                                             \
+        QCASE(Q_##N##_WW) if ((int32_t)W(IR(0)) op_ (int32_t)W(IR(1))) JUMP(); NEXT; \
+        QCASE(Q_##N##_WK) if ((int32_t)W(IR(0)) op_ (int32_t)W(in->k.i)) JUMP(); NEXT;
+        QBRANCH_OPS(X)
+#undef X
+#undef W
+        QCASE(Q_CVT_IF) { /* (past i64's range, or NaN: arith_convert's) */
+            double v = FR(1);
+            if (!(v >= -0x1p63 && v < 0x1p63)) GENERIC();
+            IR(0) = (int64_t)v;
+            NEXT;
+        }
+        QCASE(Q_FMA_FFFF) FR(0) = fma(FR(1), FR(2), QF[in->target]); NEXT;
+#define SEL_K(k, dst) memcpy(&(dst), &in->ops[k].kw, 8)
+#define X(B, bank, w)                                                         \
+        QCASE(Q_SEL_##B##_RR) bank[in->r[0]] = QI[in->r[1]] ? bank[in->r[2]] : bank[in->target]; NEXT; \
+        QCASE(Q_SEL_##B##_RK)                                                  \
+            if (QI[in->r[1]]) bank[in->r[0]] = bank[in->r[2]];                 \
+            else SEL_K(3, bank[in->r[0]]);                                    \
+            NEXT;                                                             \
+        QCASE(Q_SEL_##B##_KR)                                                  \
+            if (QI[in->r[1]]) SEL_K(2, bank[in->r[0]]);                       \
+            else bank[in->r[0]] = bank[in->target];                           \
+            NEXT;                                                             \
+        QCASE(Q_SEL_##B##_KK) memcpy(&bank[in->r[0]], &in->ops[QI[in->r[1]] ? 2 : 3].kw, 8); NEXT;
+        QSEL_OPS(X)
+#undef X
+#undef SEL_K
+        QCASE(Q_STRCMP) { /* (a byte buffer's text: the generic form's) */
+            const Obj *a = QR[in->r[1]].r, *b = QR[in->r[2]].r;
+            if (!a || !b || a->kind != OBJ_STRING || b->kind != OBJ_STRING) GENERIC();
+            IR(0) = q_strcmp(a, b);
+            NEXT;
+        }
+/* The list's last value, of exactly the register's type (anything else, and
+ * an empty list: the generic form's); its slot is cleared as list_resize does. */
+#define X(B, bank, w, tag)                                                    \
+        QCASE(Q_LPOP_##B) {                                                    \
+            ObjList *l = (ObjList *)QR[in->r[1]].r;                             \
+            if (!l || l->h.kind != OBJ_LIST || !l->len || l->tags[l->len - 1] != (tag)) GENERIC(); \
+            uint32_t n = l->len - 1;                                          \
+            QREG(bank, in->r[0]) = l->items[n].w;                             \
+            l->items[n].u = 0, l->tags[n] = T_NONE, l->len = n;               \
+            NEXT;                                                             \
+        }
+        X(I, I, i, T_I64) X(F, F, f, T_F64)
+        QCASE(Q_LPOP_R) {
+            ObjList *l = (ObjList *)QR[in->r[1]].r;
+            if (!l || l->h.kind != OBJ_LIST || !l->len || l->tags[l->len - 1] != T_R) GENERIC();
+            uint32_t n = l->len - 1;
+            QR[in->r[0]].r = l->items[n].r;
+            l->items[n].u = 0, l->tags[n] = T_NONE, l->len = n;
+            NEXT;
+        }
+#undef X
+/* w bytes of raw memory at P[preg] + d, which m points to: the segment live
+ * and of the pointer's generation, and the bytes all inside it. A pointer into
+ * the stack or globals, and any trap, are the generic mov's. */
+#define RAW_PTR(preg, d, w)                                                   \
+            const uint64_t ptr_ = QP[preg];                                   \
+            const uint32_t seg_ = PTR_SEG(ptr_) - SEG_RAW0;                   \
+            if (__builtin_expect(seg_ >= QPRC->raw.n, 0)) GENERIC();          \
+            const Segment *s_ = &QPRC->raw.v[seg_];                           \
+            const uint64_t off_ = PTR_OFF(ptr_) + (uint64_t)(d), size_ = s_->size; \
+            if (__builtin_expect(!s_->live || s_->gen != PTR_GEN(ptr_) || off_ >= size_ || size_ - off_ < (w), 0)) GENERIC(); \
+            uint8_t *m = s_->data + off_;
+#define RAW_X ((uint64_t)QI[in->r[2]] * in->target + (uint64_t)in->k.i)
+#define RAW_W(T) (Q_LDM_##T == Q_LDM_U8 ? 1u : Q_LDM_##T == Q_LDM_I32 ? 4u : 8u)
+#define X(T, bank, e)                                                         \
+        QCASE(Q_LDM_##T) { RAW_PTR(in->r[1], in->k.i, RAW_W(T)) bank[in->r[0]] = e; NEXT; } \
+        QCASE(Q_LDMX_##T) { RAW_PTR(in->r[1], RAW_X, RAW_W(T)) bank[in->r[0]] = e; NEXT; }
+        QLOAD_OPS(X)
+#undef X
+#define X(T, w, e)                                                            \
+        QCASE(Q_STM_##T) { RAW_PTR(in->r[0], in->k.i, w##u) st_le(m, e, w); NEXT; } \
+        QCASE(Q_STMX_##T) { RAW_PTR(in->r[0], RAW_X, w##u) st_le(m, e, w); NEXT; }
+        QSTORE_OPS(X)
+#undef X
+#define X(W)                                                                  \
+        QCASE(Q_STMK_##W) { RAW_PTR(in->r[0], in->k.i, W##u) st_le(m, in->ops[1].kw, W); NEXT; } \
+        QCASE(Q_STMXK_##W) { RAW_PTR(in->r[0], RAW_X, W##u) st_le(m, in->ops[1].kw, W); NEXT; }
+        QSTOREK_OPS(X)
+#undef X
+#undef RAW_W
+#undef RAW_X
+#undef RAW_PTR

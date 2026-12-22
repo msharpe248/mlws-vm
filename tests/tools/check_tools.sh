@@ -25,6 +25,12 @@ grep -q '^\[deeper frames\];.*down;.*down [0-9]*$' "$FLAME" || fail "flame: deep
 [ "$(awk '{ if (length($0) > m) m = length($0) } END { print m }' "$FLAME")" -lt 4000 ] || fail "flame: a stack longer than 128 frames"
 rm -f "$FLAME" "$DEEP" "$DEEP.masm"
 
+# the instructions that have fast forms take them
+OUT=$($BIN run --jit off --profile tests/tools/_fast_forms.masm 2>&1) || fail "fast forms: $OUT"
+echo "$OUT" | grep -q "_fast_forms.forms" || fail "fast forms: not in the profile"
+SLOW=$(echo "$OUT" | sed -n '/on the general path/,/^$/p' | grep "_fast_forms.forms" || true)
+[ -z "$SLOW" ] || fail "on the general path: $SLOW"
+
 # .loc: the profile's program lines, and `dis` printing the runs back
 REPORT=$($BIN run --profile tests/asm/loc.masm 2>&1)
 echo "$REPORT" | grep -q "hot program lines" || fail "profile: no program lines"

@@ -418,7 +418,12 @@ it measured faster.
    ninth: `mnew`, and `mset` and `mhas` of a key in a register or a string
    constant, and bytes of raw memory at a register index, loaded, stored and
    branched on (`mov.u8 I0, P0{I1}`, `bnz.u8 P0{I1}, L`), which took
-   70% off `sieve` on all three machines.
+   70% off `sieve` on all three machines. A tenth, the scalar instructions
+   left: `min`, `max`, division by a register, one-operand integer
+   arithmetic, roundings, `fma`, `cvt.i64.f64`, `i64` compares into a
+   register, `i32` arithmetic and branches, `sel`, `strcmp`, `lpop`, and typed
+   loads and stores of raw memory at any offset. Each took 7 to 11 ns on the
+   M5, and takes 1 to 3, or less than 1 with the JIT.
    The profiler lists the
    instructions that still run generically, which is how these were chosen. A
    shape qualifies only when its generic semantics are trivially the same: no
@@ -538,6 +543,8 @@ unsigned compares, `INT64_MIN / -1`, mixed-bank calls, and results written to
 memory. `tests/perf/quickened_slots.masm` checks every fallback of the field,
 element, null-test and closure-call forms, and `tests/perf/quickened_dynamic.masm`
 those of the forms for compiled dynamically typed code.
+`tests/arith/typed_forms.masm` runs each scalar and raw-memory form next to
+the same instruction on the general path, at every pair of 21 edge values.
 
 [TARGETING.md §12](TARGETING.md#12-what-runs-fastest) tells compilers which
 shapes are fast.

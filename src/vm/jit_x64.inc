@@ -535,3 +535,100 @@ static void jm_reload(JBuf *b) {
 /* A stepped instruction that popped frames (a return, a throw) stops: the
  * words their calls pushed are still on the stack. */
 #define JM_STEP_POP_STOPS 1
+
+/* ---- M131's operations ---- */
+#include <cpuid.h>
+enum { JM_POPCNT, JM_ROUNDING, JM_ROUND, JM_FMA };
+/* Whether this processor has an instruction for it (without one the
+ * interpreter runs the form, a step). None rounds half away from zero. */
+static bool jm_has(int what) {
+    static int has = -1; /* a bit for each (racing threads store the same) */
+    int h = __atomic_load_n(&has, __ATOMIC_RELAXED);
+    if (h < 0) {
+        unsigned a, bx, c = 0, d;
+        h = 0;
+        if (__get_cpuid(1, &a, &bx, &c, &d)) {
+            if (c & 1u << 23) h |= 1 << JM_POPCNT;
+            if (c & 1u << 19) h |= 1 << JM_ROUNDING; /* SSE4.1 */
+            if ((c & 1u << 12) && (c & 1u << 27)) {  /* FMA, and the system keeps the AVX registers */
+                unsigned lo, hi;
+                __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+                if ((lo & 6) == 6) h |= 1 << JM_FMA;
+            }
+        }
+        __atomic_store_n(&has, h, __ATOMIC_RELAXED);
+    }
+    return h >> what & 1;
+}
+static void jm_sext32(JBuf *b, int d, int a) { x_rr(b, 0, true, 0x63, d, a, false); } /* movsxd */
+static void jm_csel(JBuf *b, int d, int a, int c, int cond) { /* (mov keeps the flags) */
+    if (d == a) {
+        x_rr(b, 0, true, 0x0F40u + (x_cc[cond] ^ 1u), d, c, false);
+    } else {
+        jm_mov(b, d, c);
+        x_rr(b, 0, true, 0x0F40u + x_cc[cond], d, a, false);
+    }
+}
+static void x_jcc8(JBuf *b, unsigned cc, uint32_t *at) { jb8(b, 0x70u + cc), *at = (uint32_t)b->n, jb8(b, 0); }
+static void jm_fcsel(JBuf *b, int d, int a, int c, int cond) {
+    uint32_t at;
+    if (d != a) jm_fmov(b, d, c);
+    x_jcc8(b, d == a ? x_cc[cond] : x_cc[cond] ^ 1u, &at);
+    jm_fmov(b, d, d == a ? c : a);
+    b->v[at] = (uint8_t)(b->n - at - 1);
+}
+#define JM_DIV_NEG1 0 /* idiv faults where the quotient overflows: -1 is the interpreter's */
+static void jm_divr(JBuf *b, int d, int a, int c, bool rem) {
+    jm_mov(b, RAX, a);
+    jb8(b, 0x48), jb8(b, 0x99); /* cqo */
+    x_rr(b, 0, true, 0xF7, 7, c, false);
+    jm_mov(b, d, rem ? RDX : RAX);
+}
+enum { JU_NEG, JU_ABS, JU_NOT, JU_POPCNT, JU_CLZ, JU_CTZ };
+static void jm_iun(JBuf *b, int op, int d, int a) {
+    switch (op) {
+    case JU_NEG: jm_mov(b, d, a), x_rr(b, 0, true, 0xF7, 3, d, false); break;
+    case JU_NOT: jm_mov(b, d, a), x_rr(b, 0, true, 0xF7, 2, d, false); break;
+    case JU_ABS:
+        jm_mov(b, JR_TMP, a);
+        x_rr(b, 0, true, 0xF7, 3, JR_TMP, false);
+        x_rr(b, 0, true, 0x0F48, JR_TMP, a, false); /* cmovs: -a negative, so a is not */
+        jm_mov(b, d, JR_TMP);
+        break;
+    case JU_POPCNT: x_rr(b, 0xF3, true, 0x0FB8, d, a, false); break;
+    case JU_CLZ: case JU_CTZ: /* bsr, bsf: of 0 the zero flag, and no value */
+        x_rr(b, 0, true, op == JU_CLZ ? 0x0FBD : 0x0FBC, JR_TMP, a, false);
+        jm_movi(b, RCX, op == JU_CLZ ? 127 : 64); /* (mov: the flags stay) */
+        x_rr(b, 0, true, 0x0F44, JR_TMP, RCX, false); /* cmovz */
+        if (op == JU_CLZ) jm_alui(b, JA_XOR, JR_TMP, JR_TMP, 63);
+        jm_mov(b, d, JR_TMP);
+        break;
+    default: break;
+    }
+}
+enum { JN_FLOOR, JN_CEIL, JN_TRUNC, JN_ROUND };
+static void jm_frnd(JBuf *b, int op, int d, int a) { /* roundsd (not JN_ROUND: jm_has) */
+    x_rr(b, 0x66, false, 0x0F3A0B, d, a, false);
+    jb8(b, 9u + (unsigned)op); /* down, up, towards 0; no inexact exception */
+}
+static void jm_fma(JBuf *b, int d, int x, int y, int z) { /* vfmadd231sd t, x, y: t += x * y */
+    int t = JF_TMP;
+    jm_fmov(b, t, z);
+    jb8(b, 0xC4);
+    jb8(b, (unsigned)(t < 8) << 7 | 1u << 6 | (unsigned)(y < 8) << 5 | 2u);
+    jb8(b, 0x80u | (~(unsigned)x & 15u) << 3 | 1u);
+    jb8(b, 0xB9);
+    jb8(b, 0xC0u | (unsigned)(t & 7) << 3 | (unsigned)(y & 7));
+    jm_fmov(b, d, t);
+}
+/* d = (i64)a, but INT64_MIN if it does not fit (or is a NaN, or is that): the caller's to check */
+static bool jm_cvt_if(JBuf *b, int d, int a) {
+    x_rr(b, 0xF2, true, 0x0F2C, d, a, false);
+    return false;
+}
+static void jm_ldb(JBuf *b, int d, int n, int m) { x_memx(b, 0, true, 0x8B, d, n, m, 0, 0, false); }
+static void jm_stb(JBuf *b, int s, int n, int m) { x_memx(b, 0, true, 0x89, s, n, m, 0, 0, false); }
+static void jm_lds32b(JBuf *b, int d, int n, int m) { x_memx(b, 0, true, 0x63, d, n, m, 0, 0, false); }
+static void jm_st32b(JBuf *b, int s, int n, int m) { x_memx(b, 0, false, 0x89, s, n, m, 0, 0, false); }
+static void jm_fldb(JBuf *b, int d, int n, int m) { x_memx(b, 0xF2, false, 0x0F10, d, n, m, 0, 0, false); }
+static void jm_fstb(JBuf *b, int s, int n, int m) { x_memx(b, 0xF2, false, 0x0F11, s, n, m, 0, 0, false); }
