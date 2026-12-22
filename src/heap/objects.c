@@ -396,13 +396,6 @@ static ObjString *str_utf8(Process *p, uint32_t cp) {
     return str_new(p, buf, (size_t)n);
 }
 
-/* An integer in decimal, into the end of b (24 bytes); returns its start. */
-static char *fmt_u64(char *end, uint64_t u) {
-    do *--end = (char)('0' + u % 10);
-    while (u /= 10);
-    return end;
-}
-
 ObjString *value_to_string(Process *p, Word v, MlwsType t) {
     char buf[96];
     switch (t) {

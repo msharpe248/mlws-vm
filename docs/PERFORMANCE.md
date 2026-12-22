@@ -241,6 +241,24 @@ The Pike VM alone takes 10 to 40. What makes the difference
   (Python 166).
 * **The Pike VM** is left with long spans and patterns of very many states.
 
+### Numbers and JSON as text
+
+On the M5, in nanoseconds; a record is `{"id":17,"name":"user number 17",
+"price":0.17,"city":"San Francisco"}`, in a list of 20,000:
+
+| | MLWSVM | Python | Node |
+|---|---|---|---|
+| `tostr` of an integer | 7 | | |
+| `tostr` of a float | 28 | | |
+| `json.stringify`, a record | 94 | 342 | 98 |
+| `json.parse`, a record | 129 | 340 | 128 |
+
+A float's shortest digits come from integer multiplications by a table of powers
+of ten (Schubfach, `src/core/decimal.c`), with no trial and error; reading one of at
+most 15 digits or so is one exact multiplication or division. JSON strings are
+scanned and copied eight bytes at a time, and an object's keys, the same ones
+from record to record, are made (and hashed) once.
+
 ### Between nodes
 
 `bench/nodes/run.sh` runs two VMs on one machine, connected over TCP on the

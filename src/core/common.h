@@ -96,7 +96,12 @@ typedef struct {
     char *s;
     size_t n, cap;
 } StrBuf;
-void sb_putc(StrBuf *b, char c);
+void sb_reserve(StrBuf *b, size_t extra); /* room for extra more, and a NUL */
+static inline void sb_putc(StrBuf *b, char c) {
+    if (b->n + 2 > b->cap) sb_reserve(b, 1);
+    b->s[b->n++] = c;
+    b->s[b->n] = 0;
+}
 void sb_putn(StrBuf *b, const char *s, size_t n);
 void sb_puts(StrBuf *b, const char *s);
 void sb_printf(StrBuf *b, const char *fmt, ...) MLWS_PRINTF(2, 3);
@@ -131,8 +136,15 @@ static inline uint32_t hash_string(const void *p, size_t n) {
     return h ? h : 1;
 }
 
-/* Shortest decimal representation of d that round-trips ("nan", "inf", "-inf"). */
-void fmt_double(double d, char *buf, size_t n);
+/* Numbers as text, and back (decimal.c). The fewest digits that read back as d
+ * ("nan", "inf", "-inf"), in Python's repr's form but for integers, which have
+ * no ".0": its length, cut to fit n with a NUL, as snprintf's. */
+size_t fmt_double(double d, char *buf, size_t n);
+/* An integer in decimal, into the bytes before end (at most 20): where it starts. */
+char *fmt_u64(char *end, uint64_t u);
+char *fmt_i64(char *end, int64_t i);
+/* m * 10^e, exactly rounded; false: not the easy case (use strtod). */
+bool exact_double(uint64_t m, int e, double *d);
 
 /* Errors carry a stable machine-readable code (e.g. "E_ASM_UNDEF_LABEL")
  * and a human-readable message that usually starts with a location. */

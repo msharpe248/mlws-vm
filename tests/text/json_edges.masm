@@ -1,0 +1,148 @@
+; JSON strings are read and written in runs of plain characters, eight bytes at
+; a time, and numbers without the C library where one operation gives the
+; double (src/native/text.c). Here is each kind of character that ends a run,
+; at every place in strings of every length to 24, written, compared with what
+; it should be, and read back; and numbers at the edges:
+;   * integers to i64's ends and past them (a BigInt), and "-0";
+;   * floats of few digits and of many, tiny, huge and negative zero, which
+;     must be those the assembler reads from the same text;
+;   * a string cut off after a backslash is not JSON (it used to be read);
+;   * keys repeated from object to object, and nearly the same ones;
+;   * floats are written with the fewest digits, with an exponent from 1e16 on
+;     (so that they are read back as floats).
+; expect-stdout: [1.8014398509481984e+16,7.120236347223045e-307,0.1,1e+16,-0,2.5]
+.include "std/test.inc"
+.include "std/io.inc"
+
+.macro SAME a, b
+    strcmp I30, \a, \b
+    ASSERT_EQ I30, 0
+.endm
+
+; Texts of 0 to 24 letters with c, whose JSON is esc, at every place.
+.func around(ref c, ref esc)
+    mov I0, 0
+1:  mov I1, 0
+2:  ncall "text.repeat" ("x", I1) -> (R2)
+    sub I2, I0, I1
+    ncall "text.repeat" ("y", I2) -> (R3)
+    strcat R4, R2, c
+    strcat R4, R4, R3                  ; the text
+    strcat R5, "[\"", R2
+    strcat R5, R5, esc
+    strcat R5, R5, R3
+    strcat R5, R5, "\"]"               ; and its JSON
+    lnew R6, 1
+    lpush R6, R4
+    ncall "json.stringify" (R6, 0) -> (R7)
+    SAME R7, R5
+    ncall "json.parse" (R5) -> (R8)
+    mov R9, R8[0]
+    SAME R9, R4
+    inc I1
+    ble I1, I0, 2b
+    inc I0
+    ble I0, 24, 1b
+    ret
+.endf
+
+.func rejects(ref text)                ; not JSON
+    .try 1f, 2f, 3f
+1:  ncall "json.parse_any" (text) -> (R1)
+2:  ncall "io.print_s" (text)
+    FAIL "this is not JSON"
+3:  catch R2
+    SAME R2->Error.code, "E_JSON"
+    ret
+.endf
+
+.macro INT text, want
+    ncall "json.parse_any" (\text) -> (R0)
+    tagof I0, R0[0]
+    ASSERT_EQ I0, 6                    ; i64
+    mov I1, R0[0]
+    ASSERT_EQ I1, \want
+.endm
+
+.macro FLOAT text
+    ncall "json.parse_any" (\text) -> (R0)
+    mov F0, R0[0]
+    parse.f64 F1, \text
+    bitcast.i64 I0, F0
+    bitcast.i64 I1, F1
+    ASSERT_EQ I0, I1
+.endm
+
+.func main
+    call around ("z", "z")
+    call around ("\"", "\\\"")
+    call around ("\\", "\\\\")
+    call around ("\n", "\\n")
+    call around ("\r\t", "\\r\\t")
+    call around ("\x01", "\\u0001")
+    call around ("\x1F", "\\u001f")
+    call around ("é", "é")
+    call around ("€", "€")
+    call around ("😀\"", "😀\\\"")
+    call around ("\x7F", "\x7F")
+
+    call rejects ("\"abc\\")
+    call rejects ("\"abc")
+    call rejects ("\"abcdefgh\ncdefgh\"")
+    call rejects ("01")
+    call rejects ("-")
+    call rejects ("1.")
+    call rejects (".5")
+    call rejects ("1e")
+    call rejects ("1e+")
+    call rejects ("+1")
+
+    INT "0", 0
+    INT "-0", 0
+    INT "-17", -17
+    INT "999999999999999999", 999999999999999999
+    INT "1000000000000000000", 1000000000000000000
+    INT "9223372036854775807", 9223372036854775807
+    INT "-9223372036854775807", -9223372036854775807
+    INT "-9223372036854775808", -9223372036854775808
+    ncall "json.parse_any" ("9223372036854775808") -> (R0)
+    ncall "json.stringify" (R0, 0) -> (R1)
+    SAME R1, "[9223372036854775808]"
+    ncall "json.parse_any" ("-123456789012345678901234567890") -> (R0)
+    ncall "json.stringify" (R0, 0) -> (R1)
+    SAME R1, "[-123456789012345678901234567890]"
+
+    .irp x, "0.0", "-0.0", "0.1", "-2.5", "3.14159", "123456789.125", "1e22", "1e23", "9007199254740993.0", "0.000001"
+    FLOAT \x
+    .endr
+    .irp x, "1.7976931348623157e308", "5e-324", "2.2250738585072014e-308", "123456789012345678901234567890.5", "1e400"
+    FLOAT \x
+    .endr
+    .irp x, "0.30000000000000004", "1E5", "1e-400", "-1.5E+3", "0e99999999999999999999", "0.00000000000000000000000001"
+    FLOAT \x
+    .endr
+
+    ncall "json.parse" ("[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"},{\"id\":3,\"nbme\":\"c\",\"namf\":\"d\",\"\":4}]") -> (R0)
+    ncall "json.stringify" (R0, 0) -> (R1)
+    SAME R1, "[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"},{\"id\":3,\"nbme\":\"c\",\"namf\":\"d\",\"\":4}]"
+
+    ; bytes that are not UTF-8 have no JSON form, wherever they are
+    mov I5, 0
+1:  ncall "text.repeat" ("x", I5) -> (R2)
+    strcat R3, R2, "\xC3"
+    lnew R4, 1
+    lpush R4, R3
+    .try 2f, 3f, 4f
+2:  ncall "json.stringify" (R4, 0) -> (R5)
+3:  FAIL "written, though not UTF-8"
+4:  catch R6
+    SAME R6->Error.code, "E_JSON"
+    inc I5
+    blt I5, 20, 1b
+
+    lnew R0, 6
+    lpush.f64 R0, 18014398509481984.0, 7.120236347223045e-307, 0.1, 1e16, -0.0, 2.5
+    ncall "json.stringify" (R0, 0) -> (R1)
+    PRINTLN_S R1
+    ret 0
+.endf

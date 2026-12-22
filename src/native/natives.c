@@ -12,16 +12,14 @@ static void out_str(Process *p, const char *s) { proc_write(p, s, strlen(s)); }
 
 static void n_print_i(Process *p, Word *a, Word *r) {
     (void)r;
-    char buf[32];
-    snprintf(buf, sizeof buf, "%" PRId64, a[0].i);
-    out_str(p, buf);
+    char buf[24], *end = buf + sizeof buf, *at = fmt_i64(end, a[0].i);
+    proc_write(p, at, (size_t)(end - at));
 }
 
 static void n_print_u(Process *p, Word *a, Word *r) {
     (void)r;
-    char buf[32];
-    snprintf(buf, sizeof buf, "%" PRIu64, a[0].u);
-    out_str(p, buf);
+    char buf[24], *end = buf + sizeof buf, *at = fmt_u64(end, a[0].u);
+    proc_write(p, at, (size_t)(end - at));
 }
 
 static void n_print_hex(Process *p, Word *a, Word *r) {
