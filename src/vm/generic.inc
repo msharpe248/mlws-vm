@@ -82,9 +82,11 @@
                 wr(CX, &ops[k], t, v);
             }
             break;
-        case OP_DROP:
-            p->sp = ptr_add(CX, p->sp, (in->nops ? ops[0].imm : 1) * 8);
+        case OP_DROP: {
+            int64_t n = in->nops ? ops[0].imm : 1;
+            p->sp = ptr_add(CX, p->sp, n > (int64_t)UINT32_MAX ? (int64_t)1 << 40 : n * 8); /* (too many: out of bounds) */
             break;
+        }
         case OP_ENTER: {
             int64_t n = ops[0].imm;
             if (n > (int64_t)p->stack.size) vm_trap(p, "E_STACK_OVERFLOW", "data stack overflow");

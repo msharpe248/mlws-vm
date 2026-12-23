@@ -135,6 +135,7 @@
     mul I4, I2, 5
     blt I4, n, 3b
     send parent, 1
+    recv I2                            ; (to a process that has ended, anything goes)
     ret
 .endf
 

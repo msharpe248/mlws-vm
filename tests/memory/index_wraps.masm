@@ -1,0 +1,45 @@
+; An index so large that scaling it, adding the displacement or adding the
+; pointer's own offset passes the largest i64: the address is out of bounds
+; (E_BOUNDS), whichever of the sums it is, for a block and for a global. The
+; same goes for a count of words to drop from the stack.
+.include "std/test.inc"
+cells: .i64 0, 0, 0, 0, 0, 0, 0, 0
+
+.func block(i64 i, i64 which)
+    alloc P0, 64
+    add P1, P0, 32
+.try out
+    beq which, 1, 2f
+    beq which, 2, 3f
+    mov.i32 I2, P0{i*1+14}             ; index and displacement
+    jmp 9f
+2:  mov.i32 I2, P1{i*1}                ; and the pointer's offset
+    jmp 9f
+3:  mov.i32 I2, @cells{i*1+14}
+9:
+.endtry
+    FAIL "read out of bounds"
+out:
+    catch R1
+    strcmp I2, R1->Error.code, "E_BOUNDS"
+    ASSERT_EQ I2, 0
+    free P0
+    ret
+.endf
+
+.func main
+    mov I0, 0
+1:  call block (9223372036854775805, I0)
+    call block (9223372036854775807, I0)
+    inc I0
+    blt I0, 3, 1b
+.try dropped
+    drop 2305843009213693952           ; (times 8 is 0, in 64 bits)
+.endtry
+    FAIL "dropped more than there is"
+dropped:
+    catch R1
+    strcmp I2, R1->Error.code, "E_BOUNDS"
+    ASSERT_EQ I2, 0
+    ret 0
+.endf

@@ -181,7 +181,7 @@ static void reg_write(Ctx *c, uint8_t reg, MlwsType t, Word w) {
 /* ---- addresses ---------------------------------------------------------------- */
 
 static uint64_t ptr_add(Ctx *c, uint64_t ptr, int64_t delta) {
-    int64_t off = (int64_t)PTR_OFF(ptr) + delta;
+    int64_t off = (int64_t)(PTR_OFF(ptr) + (uint64_t)delta); /* (wraps: then it is below 0) */
     if (off < 0 || off > (int64_t)UINT32_MAX) {
         if (PTR_SEG(ptr) == SEG_STACK && off < 0) vm_trap(c->p, "E_STACK_OVERFLOW", "data stack overflow");
         vm_trap(c->p, "E_BOUNDS", "pointer arithmetic leaves its block (offset %lld)", (long long)off);
@@ -191,6 +191,11 @@ static uint64_t ptr_add(Ctx *c, uint64_t ptr, int64_t delta) {
 
 static Word mem_read(Ctx *c, const Loc *L, MlwsType t);
 
+/* What an indexed operand adds to its pointer: any index is possible, so it wraps. */
+static int64_t idx_delta(const Ctx *c, const Operand *o) {
+    return (int64_t)((uint64_t)c->I[REG_IDX(o->ireg)] * (uint64_t)o->bscale + (uint64_t)o->bdisp);
+}
+
 /* Compute the pointer an operand designates, applying auto-increment side
  * effects. `width` is the access size, used by the byte auto-step modes. */
 static uint64_t op_addr(Ctx *c, const Operand *o, int width) {
@@ -199,7 +204,7 @@ static uint64_t op_addr(Ctx *c, const Operand *o, int width) {
     case OM_IND: return reg_ptr(c, o->reg);
     case OM_DISP: case OM_DISPB: return ptr_add(c, reg_ptr(c, o->reg), o->bdisp);
     case OM_IDX: case OM_IDXB:
-        return ptr_add(c, reg_ptr(c, o->reg), (int64_t)((uint64_t)c->I[REG_IDX(o->ireg)] * (uint64_t)o->bscale) + o->bdisp);
+        return ptr_add(c, reg_ptr(c, o->reg), idx_delta(c, o));
     case OM_POSTINC: case OM_POSTINCB:
         a = reg_ptr(c, o->reg);
         set_reg_ptr(c, o->reg, ptr_add(c, a, o->mode == OM_POSTINC ? 8 : width));
@@ -210,7 +215,7 @@ static uint64_t op_addr(Ctx *c, const Operand *o, int width) {
         return a;
     case OM_GLOBAL: case OM_GLOBALB: return ptr_add(c, o->rv.gbase, o->bdisp);
     case OM_GLOBALIDX: case OM_GLOBALIDXB:
-        return ptr_add(c, o->rv.gbase, (int64_t)((uint64_t)c->I[REG_IDX(o->ireg)] * (uint64_t)o->bscale) + o->bdisp);
+        return ptr_add(c, o->rv.gbase, idx_delta(c, o));
     case OM_MIND: case OM_MINDB: {
         uint64_t ia = op_addr(c, o->inner, 8);
         Loc L = mem_loc(c->p, ia);
