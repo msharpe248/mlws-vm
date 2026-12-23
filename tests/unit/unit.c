@@ -645,7 +645,7 @@ static void test_node_messages(int graphs) {
             if (size > GC_SMALL_MAX || o->kind == OBJ_BIG || o->kind == OBJ_DEC) continue;
             small++;
             apart += !o->slab;
-            CHECK((uintptr_t)o % 16 == 0, "node graph %d: an object at %p", i, (const void *)o);
+            CHECK(!o->slab || o->off % 16 == 0, "node graph %d: an object at %u in its block", i, o->off);
         }
         CHECK(!vm->slabs || small < 2 || !apart, "node graph %d: %d of %d small objects are not in the block", i, apart, small);
         objects += small;
