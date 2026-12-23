@@ -836,6 +836,9 @@ other nodes has a line for each connection: how long it has been up, the
 messages sent and received, the bytes written and read, what is queued to be
 written, and the senders waiting for room now (`WAIT`) and in all (`WAITS`). `--once`
 prints one snapshot and exits; there, %CPU is measured over the VM's whole uptime.
+When the program ends, `top` says so and exits with code 0. It exits with code 1
+and an error if it cannot connect at first, or if the monitor does not give a
+whole answer.
 It fetches `/top` from the monitor, so it works against any VM started with
 `--monitor`. A monitor over TLS is `https://HOST:PORT` (the address the run
 prints will do): `top`

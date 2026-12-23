@@ -11,6 +11,7 @@
 #include "../native/tls.h"
 #include "../platform/platform.h"
 #include "tools.h"
+#include <ctype.h>
 
 typedef struct {
     char host[300]; /* (as long as an address parse_target takes) */
@@ -18,9 +19,13 @@ typedef struct {
     bool tls;
     const char *ca;
     char token[200]; /* "": none */
+    bool answered;   /* the monitor has, before */
 } Target;
 
 #define TOP_WAIT_NS 2000000000ull
+/* When an answer is cut off, whether the program has ended: asked again this often. */
+#define TOP_TRIES 5
+#define TOP_RETRY_NS 100000000ull
 
 /* A TLS call's wait: true to call again. */
 static bool tls_again(int fd, long r) {
@@ -29,16 +34,30 @@ static bool tls_again(int fd, long r) {
     return false;
 }
 
-/* GET path into body. False with why ("": the monitor could not be reached). */
-static bool fetch(const Target *t, const char *path, StrBuf *body, char *why, size_t whylen) {
+/* The length of body that an answer's headers (up to end) give, or have if they give none. */
+static size_t body_length(const char *headers, const char *end, size_t have) {
+    static const char NAME[] = "content-length:";
+    for (const char *l = headers; l < end; l += strcspn(l, "\n") + 1) {
+        size_t i = 0;
+        while (NAME[i] && tolower((unsigned char)l[i]) == NAME[i]) i++;
+        if (!NAME[i]) return (size_t)strtoull(l + i, NULL, 10);
+    }
+    return have;
+}
+
+/* GET path into body. False with why ("": the monitor could not be reached);
+ * cut then says whether the connection ended before a whole answer, as it does
+ * when the program ends meanwhile (and not that the answer took too long). */
+static bool fetch(const Target *t, const char *path, StrBuf *body, char *why, size_t whylen, bool *cut) {
     why[0] = 0;
+    *cut = false;
     int fd = plat_tcp_connect(t->host, t->port);
     if (fd < 0) return false;
     StrBuf req = {0}, resp = {0};
     sb_printf(&req, "GET %s HTTP/1.0\r\nHost: %s\r\n", path, t->host);
     if (t->token[0]) sb_printf(&req, "Authorization: Bearer %s\r\n", t->token);
     sb_puts(&req, "\r\n");
-    bool ok;
+    bool ok, ended = false; /* ended: by the other side, or an error */
     char buf[8192];
     long n;
     if (t->tls) {
@@ -52,35 +71,49 @@ static bool fetch(const Target *t, const char *path, StrBuf *body, char *why, si
         long r;
         while ((r = tls_handshake(s, why, whylen)) != TLS_OK && tls_again(fd, r)) {}
         ok = r == TLS_OK;
+        ended = !ok && r != TLS_WANT_READ;
         for (size_t off = 0; ok && off < req.n;) {
             r = tls_write(s, req.s + off, req.n - off, why, whylen);
             if (r > 0) off += (size_t)r;
-            else ok = tls_again(fd, r);
+            else if (!(ok = tls_again(fd, r))) ended = r != TLS_WANT_READ;
         }
         while (ok) {
             r = tls_read(s, buf, sizeof buf, why, whylen);
             if (r > 0) sb_putn(&resp, buf, (size_t)r);
-            else if (!r || !tls_again(fd, r)) break;
+            else if (!r || !tls_again(fd, r)) {
+                ended = r != TLS_WANT_READ;
+                break;
+            }
         }
         if (ok && !why[0] && !resp.n) snprintf(why, whylen, "the monitor sent nothing");
         tls_release(s); /* (and the socket) */
         if (!ok && !why[0]) snprintf(why, whylen, "TLS failed");
     } else {
         ok = plat_sock_write_all(fd, req.s, req.n);
-        while (ok && (n = plat_sock_read(fd, buf, sizeof buf, TOP_WAIT_NS)) > 0) sb_putn(&resp, buf, (size_t)n);
+        while (ok && plat_wait_readable(fd, TOP_WAIT_NS)) {
+            if ((n = plat_sock_read(fd, buf, sizeof buf, TOP_WAIT_NS)) <= 0) {
+                ended = true;
+                break;
+            }
+            sb_putn(&resp, buf, (size_t)n);
+        }
         plat_sock_close(fd);
     }
     sb_free(&req);
     const char *start = resp.s ? strstr(resp.s, "\r\n\r\n") : NULL;
-    bool good = ok && start && !strncmp(resp.s, "HTTP/1.0 200", 12);
-    if (good) sb_puts(body, start + 4);
+    size_t have = start ? resp.n - (size_t)(start + 4 - resp.s) : 0, want = start ? body_length(resp.s, start, have) : 0;
+    bool whole = start && have >= want, good = ok && whole && !strncmp(resp.s, "HTTP/1.0 200", 12);
+    *cut = ended && !whole;
+    if (good) sb_putn(body, start + 4, want);
     else if (ok && !why[0] && resp.s && !strncmp(resp.s, "HTTP/1.0 401", 12))
         snprintf(why, whylen, t->token[0] ? "the monitor does not know that key" : "the monitor needs a key: --token KEY");
     else if (ok && !why[0] && resp.s && !strncmp(resp.s, "HTTP/1.0 429", 12))
         snprintf(why, whylen, "too many wrong keys from this address: wait a few seconds");
+    else if (ok && !why[0] && resp.s && !whole && !strncmp(resp.s, "HTTP/", 5))
+        snprintf(why, whylen, "the monitor sent only a part of %.*s", (int)strcspn(path, "?"), path);
     else if (ok && !why[0])
         snprintf(why, whylen, "the monitor did not answer %.*s%s", (int)strcspn(path, "?"), path,
-                 !t->tls && (!resp.s || strncmp(resp.s, "HTTP/", 5)) ? " (one over TLS is https://HOST:PORT)" : "");
+                 !t->tls && !t->answered && (!resp.s || strncmp(resp.s, "HTTP/", 5)) ? " (one over TLS is https://HOST:PORT)" : "");
     sb_free(&resp);
     return good;
 }
@@ -135,15 +168,22 @@ int tool_top(int argc, char **argv) {
         fprintf(stderr, "mlwsvm top: HTTPS needs OpenSSL or LibreSSL, and neither was found\n");
         return 1;
     }
-    bool tty = plat_is_tty() && !once && !log, seen = false;
+    bool tty = plat_is_tty() && !once && !log;
     unsigned long long since = 0; /* (--log) the number of the last line printed */
     for (;;) {
         StrBuf body = {0};
         char why[256], path[64] = "/top";
         if (log) snprintf(path, sizeof path, "/log?since=%llu", since);
-        if (!fetch(&t, path, &body, why, sizeof why)) {
+        /* An answer cut off, of a monitor that has answered before: most likely
+         * the program ended meanwhile, and then the next connection fails. */
+        bool cut, got = fetch(&t, path, &body, why, sizeof why, &cut);
+        for (int i = 0; !got && cut && t.answered && i < TOP_TRIES; i++) {
+            plat_sleep_ns(TOP_RETRY_NS);
+            got = fetch(&t, path, &body, why, sizeof why, &cut);
+        }
+        if (!got) {
             sb_free(&body);
-            if (seen && !why[0]) {
+            if (t.answered && !why[0]) {
                 if (!log) printf("\nThe program has finished.\n");
                 return 0;
             }
@@ -153,7 +193,7 @@ int tool_top(int argc, char **argv) {
                         t.host, t.port, t.host, t.port);
             return 1;
         }
-        seen = true;
+        t.answered = true;
         if (tty) fputs("\x1b[H\x1b[2J", stdout); /* home + clear */
         size_t skip = 0;
         if (log && body.s) { /* the first line: the number to ask from next */
