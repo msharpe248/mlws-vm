@@ -525,7 +525,7 @@ keyed by the executable, so the mutant cannot disturb the real build's entries:
 
 ```sh
 $ mut/mlwsvm test tests examples
-403 passed, 0 failed, 6 skipped (409 files)
+410 passed, 0 failed, 6 skipped (416 files)
 $ mut/build/unit
 unit.c:549: graph 0: its copy differs
 unit.c:549: graph 2: its copy differs

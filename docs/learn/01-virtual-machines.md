@@ -221,8 +221,8 @@ and an arithmetic loop of 30 million iterations
 | Instructions executed per `fib` call | 4.5 | 5.5 | 10 | 11.5 |
 | Instructions executed per loop iteration | 6 | 7 | 19 | 18 |
 | `fib` code size | 76 bytes | 60 bytes | 26 bytes | 40 bytes + caches |
-| `fib` time on an Apple M5 Pro (ms) | 50 | 51 | 90 (interpreter only) | 128 |
-| loop time on an Apple M5 Pro (ms) | 86 | 213 | 185 (interpreter only) | 1,177 |
+| `fib` time on an Apple M5 Pro (ms) | 42 | 50 | 93 (interpreter only) | 131 |
+| loop time on an Apple M5 Pro (ms) | 83 | 217 | 189 (interpreter only) | 1,313 |
 
 The register machines execute about half as many instructions, and their
 code is larger, up to three times the JVM's. But fewer instructions is not
@@ -319,7 +319,7 @@ window's four banks one after another. A call moves the top of that array
 up by the callee's window size and copies the arguments in; a return moves
 it back. Lua's frames are windows on one stack too, though Lua's callee
 window starts at the caller's argument registers, so a call copies nothing.
-REGISTER_VS_STACK.md measures the two at about 7 ns per `fib` call each on
+REGISTER_VS_STACK.md measures a `fib` call at about 6 ns, and 7 in Lua, on
 the Mac. Chapter 6 takes calls apart.
 
 ### Typed instructions with many operands

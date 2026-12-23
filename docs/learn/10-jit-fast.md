@@ -347,7 +347,7 @@ most of the time, while the interpreter's own closure call skips the checks
 for the function the call site called first. Once the call is compiled for
 `adder`, the loop runs about three times as fast as interpreted. On the
 compilers' benchmarks, which call methods everywhere, compiling closure calls
-for their callee is what most of the gain of `bench/closures` (84–85% less
+for their callee is what most of the gain of `bench/closures` (83–85% less
 time than interpreted), Lua's `methods` and the Lox programs is.
 
 ## What it does not do

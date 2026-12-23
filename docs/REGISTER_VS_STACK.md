@@ -21,13 +21,13 @@ instead of a fixed three.
 * **Their code is bigger.** Each instruction encodes its operands, so it is larger.
   MLWSVM's `fib` is 76 bytes, Lua's 60, the JVM's 26.
 * **Fewer instructions is not the same as faster.** On the Mac, the JVM's
-  interpreter runs the loop faster than both register VMs while executing nearly
+  interpreter runs the loop faster than Lua does while executing nearly
   three times as many instructions, because each of its instructions costs a third
   of a nanosecond. How cheaply a VM executes each instruction matters as much as
   how many it needs.
 * **MLWSVM is the fastest of these interpreters on both programs.** On the Mac
-  it runs the loop 2.5× faster than Lua 5.5 and 2.2× faster than the JVM's
-  interpreter, and `fib` as fast as Lua (1.1× faster on Linux), since each
+  it runs the loop 2.6× faster than Lua 5.5 and 2.3× faster than the JVM's
+  interpreter, and `fib` 1.2× faster than Lua (1.3× on Linux), since each
   frame's registers are one window on a single stack.
 * **Variable arity costs nothing measurable at run time.** Storing the first three
   operands inside the instruction, as a fixed format would, was no faster on
@@ -400,27 +400,27 @@ with Shi et al.
 
 ### Time
 
-Wall time in milliseconds, best of five, with each VM's start-up time subtracted:
+Wall time in milliseconds, best of twelve on the Mac and five on Linux, with each VM's start-up time subtracted:
 
 | | Kind | `fib` (Mac) | `loop` (Mac) | `fib` (Linux) | `loop` (Linux) |
 |---|---|---|---|---|---|
-| MLWSVM | register | **50** | **86** | **92** | **149** |
-| Lua 5.5 | register, fixed 3 | 51 | 213 | 101 | 289 |
-| JVM, interpreter only (`-Xint`) | stack | 90 | 185 | 104 | 396 |
-| CPython | stack | 128 | 1,177 | 186 | 2,374 |
+| MLWSVM | register | **42** | **83** | **79** | **143** |
+| Lua 5.5 | register, fixed 3 | 50 | 217 | 100 | 289 |
+| JVM, interpreter only (`-Xint`) | stack | 93 | 189 | 104 | 396 |
+| CPython | stack | 131 | 1,313 | 186 | 2,369 |
 | JVM with its JIT compiler | (machine code) | 3 | 16 | 8 | 31 |
 
 The Mac is an Apple M5 Pro with Lua 5.5.1, OpenJDK 27 and CPython 3.14. Linux is
 an Intel i7-11700KF running Ubuntu 26.04 with Lua 5.5.0, OpenJDK 25 and CPython
 3.13 (a pyenv build). The JIT row is there for scale: compiled machine code is
-another 5–25× faster than the fastest interpreter.
+another 5–14× faster than the fastest interpreter.
 
 Time per instruction executed, in nanoseconds (Mac):
 
 | | MLWSVM | Lua 5.5 | JVM `-Xint` | CPython |
 |---|---|---|---|---|
-| `fib` | 1.6 | 1.3 | 1.2 | 1.6 |
-| `loop` | 0.48 | 1.0 | 0.32 | 2.1 |
+| `fib` | 1.3 | 1.3 | 1.3 | 1.6 |
+| `loop` | 0.46 | 1.0 | 0.33 | 2.4 |
 
 ### What the measurements show
 
@@ -435,14 +435,14 @@ Time per instruction executed, in nanoseconds (Mac):
 3. **With cheap instructions, the register machine wins the loop.** MLWSVM's
    loop costs about half a nanosecond per instruction, within 1.5× of the JVM's
    template interpreter. Since it needs a third of the JVM's instructions, it
-   finishes in under half the time, and 2.5× faster than Lua on the Mac (1.9× on
+   finishes in under half the time, and 2.6× faster than Lua on the Mac (2.0× on
    Linux). Its program counter stays in a CPU register, common instructions
    dispatch straight to the next handler (with tail calls between handlers,
    the effect of Lua's threaded code), and
    each carries a compact copy of its operands
    ([PERFORMANCE.md](PERFORMANCE.md#how-the-interpreter-is-made-fast)).
-4. **Calls cost about what Lua's do.** A `fib` call takes about 7 ns in MLWSVM
-   and in Lua on the Mac, and MLWSVM executes 18% fewer instructions for it.
+4. **Calls cost a little less than Lua's.** A `fib` call takes about 6 ns in
+   MLWSVM and 7 in Lua on the Mac, and MLWSVM executes 18% fewer instructions for it.
    Lua's callee window starts at the caller's argument registers, on a single
    stack of values, so a call copies nothing. An MLWSVM frame's registers are
    one window on a single stack too (its banks one after another), and a call

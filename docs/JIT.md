@@ -7,7 +7,7 @@ interpreter, and hands back to it at any instruction it does not compile.
 A program's results, errors, instruction counts and preemption are the same
 with it as without it. It removes the interpreter's dispatch, and keeps a
 block's registers, and a loop's, in machine registers: programs whose time
-goes to dispatch (calls, loops, field and element access) take 20–78% less
+goes to dispatch (calls, loops, field and element access) take 38–82% less
 time.
 
 ```
@@ -333,11 +333,11 @@ only for a report.
 
 [PERFORMANCE.md](PERFORMANCE.md#the-jit) has the results on the three
 machines, for the benchmarks and the compilers' programs. Calls (`fib`) take
-62–69% less time, closure calls (`closures`, compiled Lox's `invocation`)
-52–85% less, loops (`loop`, `fannkuch`, `spectralnorm`) 56–81% less,
+58–70% less time, closure calls (`closures`, compiled Lox's `invocation`)
+60–85% less, loops (`loop`, `fannkuch`, `spectralnorm`) 56–82% less,
 field and element access with method calls (compiled Lua's `nbody` and
-`methods`, Lox's `trees`) 46–67% less, arithmetic on elements
-(`bench/nbody`) 91–92% less, and bytes of raw memory (`sieve`) 53–63% less.
+`methods`, Lox's `trees`) 46–68% less, arithmetic on elements
+(`bench/nbody`) 94–97% less, and bytes of raw memory (`sieve`) 71–77% less.
 Where the time goes to natives (`maps`) or the scheduler (Erlang's `ring`),
 the JIT changes little.
 

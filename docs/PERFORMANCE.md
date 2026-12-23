@@ -22,21 +22,27 @@ each one's output against its expected checksum.
 
 ## Results
 
-Wall time in milliseconds, best of five, with the default of one worker thread
-per core:
+Wall time in milliseconds, with the default of one worker thread per core: the
+best of fourteen runs on the Mac, and of five on the other two:
 
 | Benchmark | Apple M5 Pro, Clang | Intel i7-11700KF, GCC | AMD Ryzen 9 5900X, Clang |
 |---|---|---|---|
 | fib | 42 | 80 | 74 |
-| loop | 82 | 145 | 128 |
-| sieve | 184 | 297 | 311 |
-| nbody | 104 | 161 | 173 |
-| binarytrees | 79 | 137 | 142 |
-| maps | 26 | 54 | 63 |
-| pingpong | 36 | 93 | 76 |
-| closures | 87 | 155 | 158 |
-| parallel | 17 | 40 | 29 |
-| connections | 989 | 457 | 765 |
+| loop | 83 | 145 | 130 |
+| sieve | 181 | 297 | 319 |
+| nbody | 103 | 162 | 168 |
+| binarytrees | 76 | 133 | 132 |
+| maps | 25 | 53 | 61 |
+| pingpong | 34 | 93 | 75 |
+| closures | 86 | 154 | 140 |
+| parallel | 17 | 39 | 29 |
+| connections | 1,516 | 466 | 782 |
+
+`connections` was timed on the Mac 35 seconds apart, nine times, since macOS
+has 16,384 ports for outgoing connections and keeps each for 30 seconds after
+its use. It varies most with what else the Mac is doing: these runs took 1.5 to
+2.1 s while other programs kept about three cores busy, and on a quiet machine
+it has taken 1.0 s.
 
 On Windows (GitHub's runners, in CI), `connections` takes 2 to 5 s on x86-64
 and arm64 (the runners vary). Sockets are waited for on an I/O completion port,
@@ -61,18 +67,18 @@ interpreter loop.
 The benchmarks of *Crafting Interpreters*, compiled by the Lox compiler in the
 `mlws-compilers` project, which keeps each dynamically typed value in an F and
 an R register and caches method lookups at each call site. Milliseconds of wall
-time, best of five:
+time, the best of fourteen runs on the M5 and of five on the others:
 
 | Benchmark | Apple M5 Pro | Intel i7, GCC | AMD Ryzen, Clang |
 |---|---|---|---|
-| fib | 277 | 453 | 429 |
-| binary_trees | 696 | 1,171 | 1,136 |
-| trees | 1,741 | 3,095 | 2,986 |
-| instantiation | 289 | 473 | 435 |
-| invocation | 242 | 457 | 435 |
-| method_call | 145 | 246 | 235 |
-| properties | 341 | 638 | 583 |
-| zoo | 265 | 447 | 425 |
+| fib | 273 | 450 | 430 |
+| binary_trees | 686 | 1,177 | 1,134 |
+| trees | 1,712 | 3,097 | 3,001 |
+| instantiation | 270 | 481 | 424 |
+| invocation | 245 | 460 | 439 |
+| method_call | 144 | 241 | 236 |
+| properties | 355 | 624 | 584 |
+| zoo | 266 | 443 | 427 |
 
 These are 1.3–3.0× faster than before the forms for compiled dynamic code
 existed ([item 1](#how-the-interpreter-is-made-fast) below): `invocation` most, since every call there passed a
@@ -88,25 +94,25 @@ which is live), gives tables shapes and per-site caches, and makes typed
 copies of local functions for the argument types they are called with. Its
 benchmarks, as whole runs (start-up included, with the module cache holding the
 assembled program: [TOOLING.md](TOOLING.md#module-cache)), in milliseconds, the
-median of five, interpreted and with the JIT, against the reference
+median of fourteen on the M5 and of five on the i7, interpreted and with the JIT, against the reference
 interpreter running the same source:
 
 | Benchmark | MLWSVM, M5 | JIT, M5 | Lua 5.5, M5 | MLWSVM, i7 | JIT, i7 | Lua 5.5, i7 |
 |---|---|---|---|---|---|---|
-| loop | 187 | 43 | 221 | 332 | 75 | 289 |
-| iterate | 72 | 31 | 60 | 109 | 47 | 79 |
-| fib | 55 | 27 | 57 | 93 | 42 | 101 |
-| methods | 514 | 207 | 351 | 880 | 339 | 576 |
-| strings | 189 | 103 | 137 | 332 | 193 | 212 |
-| binarytrees (15) | 321 | 162 | 399 | 537 | 260 | 582 |
-| nbody (500,000) | 853 | 301 | 404 | 1,301 | 714 | 595 |
-| spectralnorm (500) | 206 | 70 | 184 | 376 | 110 | 267 |
-| fannkuch (10) | 1,750 | 551 | 824 | 2,604 | 1,146 | 1,164 |
+| loop | 196 | 43 | 222 | 332 | 72 | 289 |
+| iterate | 71 | 30 | 61 | 109 | 44 | 79 |
+| fib | 56 | 25 | 57 | 94 | 38 | 101 |
+| methods | 531 | 211 | 355 | 887 | 342 | 573 |
+| strings | 183 | 98 | 136 | 325 | 182 | 212 |
+| binarytrees (15) | 307 | 148 | 417 | 538 | 253 | 586 |
+| nbody (500,000) | 844 | 298 | 417 | 1,304 | 706 | 594 |
+| spectralnorm (500) | 203 | 64 | 186 | 365 | 103 | 268 |
+| fannkuch (10) | 1,745 | 537 | 871 | 2,575 | 1,136 | 1,164 |
 
 Interpreted, `loop`, `fib` and `binarytrees` take less time than in Lua on
 the M5, and `fib` and `binarytrees` on the i7; with the JIT, all nine take
 less time than in Lua on the M5, and all but `nbody` on the i7. Without
-start-up, interpreted `fib` runs in 44 ms on the M5, faster than Lua: its
+start-up, interpreted `fib` runs in 45 ms on the M5, faster than Lua: its
 typed copy executes fewer instructions than Lua's bytecode does. Counted with Lua's
 own instruction hook, the others execute 1.7 to 5.2 times as many, and each
 costs less: 0.5–0.9 ns on the M5 in the loop-heavy benchmarks, against Lua's
@@ -129,17 +135,17 @@ The Erlang compiler in `mlws-compilers`, also in development, makes each
 Erlang process an MLWSVM process and keeps each value in an `I` and an `R`
 register: a small integer in `I` with a null `R`, a float as its bits in `I`
 with a marker in `R`, or an object in `R`. Tuples are lists. Its benchmarks
-(`make bench` there), as whole runs in seconds, the median of five on the M5,
+(`make bench` there), as whole runs in seconds, the median of fourteen on the M5,
 against Erlang/OTP 29 with its JIT running the same source (start-up
 included on both sides; Erlang's is about 0.08 s):
 
 | Benchmark | MLWSVM | MLWSVM with its JIT | Erlang/OTP 29 |
 |---|---|---|---|
 | fib | 0.04 | 0.02 | 0.09 |
-| ring | 0.14 | 0.13 | 0.27 |
-| binarytrees | 0.52 | 0.18 | 0.13 |
+| ring | 0.14 | 0.12 | 0.27 |
+| binarytrees | 0.55 | 0.18 | 0.13 |
 | nbody | 0.47 | 0.17 | 0.15 |
-| sorting | 0.36 | 0.21 | 0.12 |
+| sorting | 0.35 | 0.20 | 0.12 |
 
 BEAM compiles to machine code here, so its loops are not a fair match for an
 interpreter. `ring`, which passes a message round a ring of a thousand
@@ -151,17 +157,17 @@ and repacks a float's bits.
 ### Against other virtual machines
 
 The same `fib` and `loop` programs on Lua 5.5, the JVM and CPython
-(`bench/compare/`, milliseconds, best of five, each VM's start-up time
+(`bench/compare/`, milliseconds, best of twelve on the Mac and five on Intel, each VM's start-up time
 subtracted):
 
 | | `fib` (Mac) | `loop` (Mac) | `fib` (Intel) | `loop` (Intel) |
 |---|---|---|---|---|
-| MLWSVM | **42** | **83** | **76** | **143** |
-| Lua 5.5 | 51 | 213 | 100 | 288 |
+| MLWSVM | **42** | **83** | **79** | **143** |
+| Lua 5.5 | 50 | 217 | 100 | 289 |
 | MLWSVM with its JIT (`--jit on`) | 15 | 16 | 25 | 28 |
-| JVM, interpreter only (`-Xint`) | 92 | 187 | 104 | 396 |
-| CPython | 130 | 1,195 | 186 | 2,379 |
-| JVM with its JIT compiler | 3 | 16 | 8 | 32 |
+| JVM, interpreter only (`-Xint`) | 93 | 189 | 104 | 396 |
+| CPython | 131 | 1,313 | 186 | 2,369 |
+| JVM with its JIT compiler | 3 | 16 | 8 | 31 |
 
 MLWSVM is the fastest of these interpreters on both programs. It runs the
 loop 2.6× faster than Lua and 2.3× faster than the JVM's interpreter on the
@@ -182,14 +188,14 @@ running on the other machine over gigabit Ethernet:
 
 | Connections | Requests | Requests/s | Slowest request |
 |---|---|---|---|
-| 50 | 200,000 | 156,000 | 9 ms |
-| 200 | 200,000 | 171,000 | 13 ms |
-| 1,000 | 200,000 | 168,000 | 20 ms |
+| 50 | 200,000 | 169,000 | 2 ms |
+| 200 | 200,000 | 184,000 | 3 ms |
+| 1,000 | 200,000 | 182,000 | 14 ms |
 
 The server ran on the AMD machine (24 worker threads), and the load generator
 on the Intel one (best of two runs). During a 200-connection run of 600,000
 requests, 40 handlers were made to fail (20 `GET /crash`, 20 `GET /hog`, which
-exhausts its heap quota): every other request was still answered, at 173,000
+exhausts its heap quota): every other request was still answered, at 184,000
 requests per second.
 
 ### Vector maths
@@ -333,44 +339,44 @@ arrives) costs what one to a pid does: on the M5, 259 ns against 245.
 
 With `--jit on` ([JIT.md](JIT.md)), hot functions run as machine code. The
 table gives each program's time on the M5 without and with it, and the
-change it makes on each machine: the same build both ways, medians of five
-interleaved runs. The Erlang, Lua and Lox programs are the compilers'
+change it makes on each machine: the same build both ways, medians of
+interleaved runs, fourteen on the M5 and five on the others. The Erlang, Lua and Lox programs are the compilers'
 benchmarks of the sections above.
 
 | Program | M5, ms (interpreter → JIT) | M5 | i7, GCC | Ryzen, Clang |
 |---|---|---|---|---|
-| bench/fib | 42 → 15 | −65% | −71% | −71% |
-| bench/loop | 83 → 16 | −81% | −80% | −75% |
-| bench/nbody | 105 → 6.2 | −94% | −97% | −96% |
-| bench/sieve | 183 → 47 | −74% | −69% | −76% |
-| bench/closures | 87 → 13 | −85% | −83% | −85% |
-| bench/maps | 26 → 26 | −1% | −4% | −3% |
-| bench/binarytrees | 79 → 34 | −57% | −53% | −50% |
-| bench/parallel | 16 → 3.4 | −80% | −82% | −73% |
-| Erlang fib | 36 → 9.4 | −74% | −69% | −71% |
-| Erlang ring | 127 → 116 | −8% | −2% | −8% |
-| Erlang binarytrees | 508 → 170 | −67% | −65% | −66% |
-| Erlang nbody | 459 → 163 | −64% | −61% | −67% |
-| Erlang sorting | 343 → 193 | −44% | −42% | −41% |
-| Lua fib | 44 → 15 | −66% | −68% | −69% |
-| Lua loop | 173 → 32 | −81% | −82% | −80% |
-| Lua methods | 504 → 194 | −61% | −62% | −57% |
-| Lua strings | 173 → 88 | −49% | −45% | −45% |
-| Lua iterate | 60 → 19 | −68% | −68% | −68% |
-| Lua binarytrees | 306 → 147 | −52% | −55% | −56% |
-| Lua nbody | 833 → 284 | −66% | −46% | −66% |
-| Lua spectralnorm | 193 → 53 | −73% | −73% | −77% |
-| Lua fannkuch | 1730 → 520 | −70% | −57% | −70% |
-| Lox binary_trees | 693 → 271 | −61% | −62% | −57% |
-| Lox equality | 128 → 61 | −52% | −63% | −63% |
-| Lox fib | 279 → 117 | −58% | −70% | −69% |
-| Lox instantiation | 289 → 189 | −35% | −34% | −26% |
-| Lox invocation | 243 → 60 | −75% | −66% | −64% |
-| Lox method_call | 147 → 62 | −58% | −55% | −43% |
-| Lox properties | 353 → 108 | −69% | −64% | −57% |
-| Lox string_equality | 1.4 → 0.8 | −40% | −53% | −46% |
-| Lox trees | 1740 → 569 | −67% | −65% | −55% |
-| Lox zoo | 271 → 78 | −71% | −68% | −61% |
+| bench/fib | 42 → 15 | −65% | −69% | −62% |
+| bench/loop | 83 → 16 | −81% | −80% | −74% |
+| bench/nbody | 106 → 6.3 | −94% | −97% | −96% |
+| bench/sieve | 183 → 48 | −74% | −71% | −77% |
+| bench/closures | 88 → 13 | −85% | −83% | −83% |
+| bench/maps | 25 → 25 | −1% | −5% | +6% |
+| bench/binarytrees | 77 → 33 | −58% | −55% | −48% |
+| bench/parallel | 17 → 3.4 | −81% | −81% | −70% |
+| Erlang fib | 32 → 9.5 | −70% | −70% | −70% |
+| Erlang ring | 128 → 114 | −11% | −7% | −3% |
+| Erlang binarytrees | 537 → 169 | −69% | −66% | −62% |
+| Erlang nbody | 465 → 161 | −65% | −62% | −65% |
+| Erlang sorting | 342 → 188 | −45% | −42% | −39% |
+| Lua fib | 45 → 15 | −66% | −70% | −63% |
+| Lua loop | 185 → 32 | −82% | −82% | −79% |
+| Lua methods | 515 → 200 | −61% | −62% | −54% |
+| Lua strings | 172 → 86 | −50% | −47% | −47% |
+| Lua iterate | 61 → 20 | −68% | −68% | −70% |
+| Lua binarytrees | 295 → 137 | −54% | −55% | −53% |
+| Lua nbody | 829 → 284 | −66% | −46% | −63% |
+| Lua spectralnorm | 192 → 54 | −72% | −75% | −74% |
+| Lua fannkuch | 1735 → 526 | −70% | −56% | −73% |
+| Lox binary_trees | 700 → 270 | −61% | −62% | −54% |
+| Lox equality | 129 → 63 | −51% | −62% | −59% |
+| Lox fib | 287 → 120 | −58% | −69% | −62% |
+| Lox instantiation | 286 → 178 | −38% | −36% | −21% |
+| Lox invocation | 257 → 62 | −76% | −67% | −60% |
+| Lox method_call | 157 → 65 | −59% | −57% | −38% |
+| Lox properties | 387 → 113 | −71% | −63% | −50% |
+| Lox string_equality | 1.5 → 0.9 | −39% | −53% | −39% |
+| Lox trees | 1782 → 579 | −68% | −65% | −53% |
+| Lox zoo | 284 → 78 | −72% | −67% | −57% |
 
 Calls and loops gain the most: the machine code has no dispatch, keeps a
 block's registers in machine registers, and a loop's across iterations (with
