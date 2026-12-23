@@ -178,33 +178,33 @@ The Lua and Erlang compilers in
 [mlws-compilers](https://github.com/msharpe248/mlws-compilers) compile each
 benchmark's source to MLWSVM, which runs it interpreting and with its JIT
 (`--jit on`). The reference implementations run the same source. Times are
-whole runs in milliseconds, start-up included, the median of fourteen on an
+whole runs in milliseconds, start-up included, the median of nine on an
 Apple M5 Pro. Every engine printed the same output.
 
 | Lua | MLWSVM | MLWSVM JIT | Lua 5.5 | LuaJIT 2.1 |
 |---|---|---|---|---|
-| fib (32) | 56 | **25** | 57 | 12 |
-| loop (30,000,000 iterations) | 196 | **43** | 222 | 18 |
-| methods (2M method calls and objects) | 531 | **211** | 355 | 71 |
-| strings (format, gmatch, gsub) | 183 | **98** | 136 | 103 |
-| iterate (pairs, ipairs) | 71 | **30** | 61 | 6 |
-| binarytrees (15) | 307 | **148** | 417 | 152 |
-| nbody (500,000) | 844 | **298** | 417 | 26 |
-| spectralnorm (500) | 203 | **64** | 186 | 10 |
-| fannkuch (10) | 1,745 | **537** | 871 | 126 |
+| fib (32) | 54 | **25** | 55 | 11 |
+| loop (30,000,000 iterations) | 181 | **41** | 220 | 18 |
+| methods (2M method calls and objects) | 515 | **209** | 350 | 70 |
+| strings (format, gmatch, gsub) | 181 | **95** | 134 | 99 |
+| iterate (pairs, ipairs) | 70 | **29** | 60 | 6 |
+| binarytrees (15) | 304 | **148** | 392 | 150 |
+| nbody (500,000) | 839 | **298** | 400 | 25 |
+| spectralnorm (500) | 203 | **63** | 183 | 9 |
+| fannkuch (10) | 1,737 | **529** | 805 | 124 |
 
 | Erlang | MLWSVM | MLWSVM JIT | Erlang/OTP 29 (JIT) |
 |---|---|---|---|
-| fib (30) | 39 | **16** | 93 |
-| ring (1,000 processes, 1,000,000 messages) | 138 | **121** | 270 |
-| binarytrees (16) | 549 | 177 | **134** |
-| nbody (100,000 steps) | 473 | 169 | **151** |
-| sorting (200,000 integers, maps) | 354 | 197 | **119** |
+| fib (30) | 38 | **16** | 90 |
+| ring (1,000 processes, 1,000,000 messages) | 131 | **118** | 262 |
+| binarytrees (16) | 519 | 175 | **131** |
+| nbody (100,000 steps) | 459 | 166 | **148** |
+| sorting (200,000 integers, maps) | 345 | 194 | **115** |
 
 Bold marks the faster of MLWSVM's JIT and the reference interpreter or
 BEAM; LuaJIT is there for scale. With its JIT, MLWSVM runs all nine Lua
 programs faster than Lua 5.5 here, on the M5 (eight of them on the i7). LuaJIT,
-a tracing JIT that specializes code to the types it sees, is 2.2–11× faster
+a tracing JIT that specializes code to the types it sees, is 2.2–12× faster
 than MLWSVM's JIT, except on `strings` and `binarytrees`, where the two are
 within 5% of each other. BEAM's times include its start-up of
 about 80 ms, which is most of its `fib` and almost a third of its `ring`.

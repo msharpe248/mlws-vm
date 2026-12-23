@@ -26,7 +26,7 @@ instead of a fixed three.
   of a nanosecond. How cheaply a VM executes each instruction matters as much as
   how many it needs.
 * **MLWSVM is the fastest of these interpreters on both programs.** On the Mac
-  it runs the loop 2.6× faster than Lua 5.5 and 2.3× faster than the JVM's
+  it runs the loop 2.6× faster than Lua 5.5 and 2.2× faster than the JVM's
   interpreter, and `fib` 1.2× faster than Lua (1.3× on Linux), since each
   frame's registers are one window on a single stack.
 * **Variable arity costs nothing measurable at run time.** Storing the first three
@@ -400,14 +400,14 @@ with Shi et al.
 
 ### Time
 
-Wall time in milliseconds, best of twelve on the Mac and five on Linux, with each VM's start-up time subtracted:
+Wall time in milliseconds, best of seven on the Mac and five on Linux, with each VM's start-up time subtracted:
 
 | | Kind | `fib` (Mac) | `loop` (Mac) | `fib` (Linux) | `loop` (Linux) |
 |---|---|---|---|---|---|
 | MLWSVM | register | **42** | **83** | **79** | **143** |
-| Lua 5.5 | register, fixed 3 | 50 | 217 | 100 | 289 |
-| JVM, interpreter only (`-Xint`) | stack | 93 | 189 | 104 | 396 |
-| CPython | stack | 131 | 1,313 | 186 | 2,369 |
+| Lua 5.5 | register, fixed 3 | 51 | 215 | 100 | 289 |
+| JVM, interpreter only (`-Xint`) | stack | 90 | 184 | 104 | 396 |
+| CPython | stack | 129 | 1,194 | 186 | 2,369 |
 | JVM with its JIT compiler | (machine code) | 3 | 16 | 8 | 31 |
 
 The Mac is an Apple M5 Pro with Lua 5.5.1, OpenJDK 27 and CPython 3.14. Linux is
@@ -420,7 +420,7 @@ Time per instruction executed, in nanoseconds (Mac):
 | | MLWSVM | Lua 5.5 | JVM `-Xint` | CPython |
 |---|---|---|---|---|
 | `fib` | 1.3 | 1.3 | 1.3 | 1.6 |
-| `loop` | 0.46 | 1.0 | 0.33 | 2.4 |
+| `loop` | 0.46 | 1.0 | 0.32 | 2.2 |
 
 ### What the measurements show
 

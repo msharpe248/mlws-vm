@@ -336,7 +336,7 @@ machines, for the benchmarks and the compilers' programs. Calls (`fib`) take
 58–70% less time, closure calls (`closures`, compiled Lox's `invocation`)
 60–85% less, loops (`loop`, `fannkuch`, `spectralnorm`) 56–82% less,
 field and element access with method calls (compiled Lua's `nbody` and
-`methods`, Lox's `trees`) 46–68% less, arithmetic on elements
+`methods`, Lox's `trees`) 46–67% less, arithmetic on elements
 (`bench/nbody`) 94–97% less, and bytes of raw memory (`sieve`) 71–77% less.
 Where the time goes to natives (`maps`) or the scheduler (Erlang's `ring`),
 the JIT changes little.
