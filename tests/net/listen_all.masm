@@ -1,0 +1,22 @@
+; A socket that listens on every address ("") takes connections to 127.0.0.1:
+; where an IPv6 socket is made for it, that one takes IPv4's too.
+.include "std/test.inc"
+
+.func client(i64 port)
+    ncall "net.connect" ("127.0.0.1", port, 5000) -> (R1)
+    ncall "fs.write" (R1, "hello")
+    ret
+.endf
+
+.func main
+    ncall "net.listen" ("", 0) -> (R0)
+    ncall "net.port" (R0) -> (I0)
+    spawn client (I0) -> (I1)
+    link I1                            ; (refused, it fails, and the test with it)
+    ncall "fs.set_timeout" (R0, 10000)
+    ncall "net.accept" (R0) -> (R1)
+    ncall "fs.read" (R1, 5) -> (R2)
+    len I2, R2
+    ASSERT_EQ I2, 5
+    ret 0
+.endf

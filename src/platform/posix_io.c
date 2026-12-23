@@ -363,8 +363,11 @@ int plat_sock_listen(const char *host, int port, int *err) {
             *err = errno;
             continue;
         }
-        int one = 1;
+        int one = 1, off = 0;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        /* "" is every address: IPv6's takes IPv4 too, which FreeBSD and NetBSD must be told
+         * (OpenBSD's never does, and has IPv4's first). */
+        if (a->ai_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
         if (bind(fd, a->ai_addr, a->ai_addrlen) != 0 || listen(fd, 1024) != 0) {
             *err = errno;
             close(fd);

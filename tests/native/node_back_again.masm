@@ -72,6 +72,7 @@
 .func main
     call node.start (2, "again", 0) -> (I5)
     spawn first (PID, I5) -> (I6)
+    link I6                            ; (if it fails, so does the test)
     recv I1
     ASSERT_TRUE I1
     call settled (1) -> (I2)
