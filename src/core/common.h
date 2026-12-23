@@ -16,11 +16,15 @@
 #define MLWS_NORETURN __attribute__((noreturn))
 #define MLWS_COLD __attribute__((cold, noinline))
 #define MLWS_NOINLINE __attribute__((noinline))
+#define MLWS_ALWAYS_INLINE __attribute__((always_inline))
+#define MLWS_PREFETCH(p) __builtin_prefetch((p), 1) /* soon to be read and written; any address will do */
 #else
 #define MLWS_PRINTF(f, a)
 #define MLWS_NORETURN
 #define MLWS_COLD
 #define MLWS_NOINLINE
+#define MLWS_ALWAYS_INLINE
+#define MLWS_PREFETCH(p) ((void)(p))
 #endif
 
 /* On 32-bit x86, floating point is SSE2's, as on every 64-bit host: the x87's
