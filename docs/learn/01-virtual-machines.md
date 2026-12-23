@@ -218,11 +218,11 @@ and an arithmetic loop of 30 million iterations
 | | MLWSVM | Lua 5.5 | JVM | CPython 3.14 |
 |---|---|---|---|---|
 | Kind | register | register | stack | stack |
-| Instructions executed per `fib` call | 4.5 | 5.5 | 10 | 11.5 |
-| Instructions executed per loop iteration | 6 | 7 | 19 | 18 |
-| `fib` code size | 76 bytes | 60 bytes | 26 bytes | 40 bytes + caches |
-| `fib` time on an Apple M5 Pro (ms) | 42 | 51 | 90 (interpreter only) | 129 |
-| loop time on an Apple M5 Pro (ms) | 83 | 215 | 184 (interpreter only) | 1,194 |
+| Instructions executed per `fib` call | **4.5** | 5.5 | 10 | 11.5 |
+| Instructions executed per loop iteration | **6** | 7 | 19 | 18 |
+| `fib` code size | 76 bytes | 60 bytes | **26 bytes** | 40 bytes + caches |
+| `fib` time on an Apple M5 Pro (ms) | **42** | 51 | 90 (interpreter only) | 129 |
+| loop time on an Apple M5 Pro (ms) | **83** | 215 | 184 (interpreter only) | 1,194 |
 
 The register machines execute about half as many instructions, and their
 code is larger, up to three times the JVM's. But fewer instructions is not

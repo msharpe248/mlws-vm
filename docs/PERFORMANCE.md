@@ -4,6 +4,9 @@ How fast the interpreter is, how it is made fast, and what has been left alone
 deliberately. Run `make bench` to reproduce: it runs `bench/*.masm` and checks
 each one's output against its expected checksum.
 
+Where a table compares MLWSVM with something else, **bold** marks the fastest
+on that machine, and both when they are within 2% of each other.
+
 ## Benchmarks
 
 | Benchmark | Exercises |
@@ -97,15 +100,15 @@ interpreter running the same source:
 
 | Benchmark | MLWSVM, M5 | JIT, M5 | Lua 5.5, M5 | MLWSVM, i7 | JIT, i7 | Lua 5.5, i7 |
 |---|---|---|---|---|---|---|
-| loop | 181 | 41 | 220 | 332 | 72 | 289 |
-| iterate | 70 | 29 | 60 | 109 | 44 | 79 |
-| fib | 54 | 25 | 55 | 94 | 38 | 101 |
-| methods | 515 | 209 | 350 | 887 | 342 | 573 |
-| strings | 181 | 95 | 134 | 325 | 182 | 212 |
-| binarytrees (15) | 304 | 148 | 392 | 538 | 253 | 586 |
-| nbody (500,000) | 839 | 298 | 400 | 1,304 | 706 | 594 |
-| spectralnorm (500) | 203 | 63 | 183 | 365 | 103 | 268 |
-| fannkuch (10) | 1,737 | 529 | 805 | 2,575 | 1,136 | 1,164 |
+| loop | 181 | **41** | 220 | 332 | **72** | 289 |
+| iterate | 70 | **29** | 60 | 109 | **44** | 79 |
+| fib | 54 | **25** | 55 | 94 | **38** | 101 |
+| methods | 515 | **209** | 350 | 887 | **342** | 573 |
+| strings | 181 | **95** | 134 | 325 | **182** | 212 |
+| binarytrees (15) | 304 | **148** | 392 | 538 | **253** | 586 |
+| nbody (500,000) | 839 | **298** | 400 | 1,304 | 706 | **594** |
+| spectralnorm (500) | 203 | **63** | 183 | 365 | **103** | 268 |
+| fannkuch (10) | 1,737 | **529** | 805 | 2,575 | **1,136** | 1,164 |
 
 Interpreted, `loop`, `fib` and `binarytrees` take less time than in Lua on
 the M5, and `fib` and `binarytrees` on the i7; with the JIT, all nine take
@@ -139,11 +142,11 @@ included on both sides; Erlang's is about 0.08 s):
 
 | Benchmark | MLWSVM | MLWSVM with its JIT | Erlang/OTP 29 |
 |---|---|---|---|
-| fib | 0.04 | 0.02 | 0.09 |
-| ring | 0.13 | 0.12 | 0.26 |
-| binarytrees | 0.52 | 0.18 | 0.13 |
-| nbody | 0.46 | 0.17 | 0.15 |
-| sorting | 0.34 | 0.19 | 0.12 |
+| fib | 0.04 | **0.02** | 0.09 |
+| ring | 0.13 | **0.12** | 0.26 |
+| binarytrees | 0.52 | 0.18 | **0.13** |
+| nbody | 0.46 | 0.17 | **0.15** |
+| sorting | 0.34 | 0.19 | **0.12** |
 
 BEAM compiles to machine code here, so its loops are not a fair match for an
 interpreter. `ring`, which passes a message round a ring of a thousand
@@ -156,16 +159,16 @@ and repacks a float's bits.
 
 The same `fib` and `loop` programs on Lua 5.5, the JVM and CPython
 (`bench/compare/`, milliseconds, best of seven on the Mac and five on Intel, each VM's start-up time
-subtracted):
+subtracted). Bold marks the fastest interpreter, and the faster of the two JITs:
 
 | | `fib` (Mac) | `loop` (Mac) | `fib` (Intel) | `loop` (Intel) |
 |---|---|---|---|---|
 | MLWSVM | **42** | **83** | **79** | **143** |
 | Lua 5.5 | 51 | 215 | 100 | 289 |
-| MLWSVM with its JIT (`--jit on`) | 15 | 16 | 25 | 28 |
+| MLWSVM with its JIT (`--jit on`) | 15 | **16** | 25 | **28** |
 | JVM, interpreter only (`-Xint`) | 90 | 184 | 104 | 396 |
 | CPython | 129 | 1,194 | 186 | 2,369 |
-| JVM with its JIT compiler | 3 | 16 | 8 | 31 |
+| JVM with its JIT compiler | **3** | **16** | **8** | 31 |
 
 MLWSVM is the fastest of these interpreters on both programs. It runs the
 loop 2.6× faster than Lua and 2.2× faster than the JVM's interpreter on the
@@ -219,16 +222,16 @@ M5, against CPython's `re` (a backtracking matcher in C):
 
 | Pattern | MLWSVM | Python |
 |---|---|---|
-| `zebra` (not there) | 0.05 | 0.14 |
-| `lazy` | 0.19 | 0.39 |
-| `lazy`, ignoring case | 0.67 | 3.7 |
-| `[0-9]{4}-[0-9]{2}-[0-9]{2}` | 1.1 | 7.3 |
-| `\w+@\w+\.\w+` | 2.1 | 17 |
-| `(\w+)@(\w+)\.(\w+)` | 3.2 | 25 |
-| `\bfox\b` | 0.43 | 8.7 |
-| `fox\|dog\|cat\|user` | 1.5 | 3.7 |
-| `\w+` (a match in every 6 bytes) | 6.6 | 16 |
-| `^The.*$`, by lines | 0.84 | 0.58 |
+| `zebra` (not there) | **0.05** | 0.14 |
+| `lazy` | **0.19** | 0.39 |
+| `lazy`, ignoring case | **0.67** | 3.7 |
+| `[0-9]{4}-[0-9]{2}-[0-9]{2}` | **1.1** | 7.3 |
+| `\w+@\w+\.\w+` | **2.1** | 17 |
+| `(\w+)@(\w+)\.(\w+)` | **3.2** | 25 |
+| `\bfox\b` | **0.43** | 8.7 |
+| `fox\|dog\|cat\|user` | **1.5** | 3.7 |
+| `\w+` (a match in every 6 bytes) | **6.6** | 16 |
+| `^The.*$`, by lines | 0.84 | **0.58** |
 
 The Pike VM alone takes 10 to 40. What makes the difference
 (`src/core/regex.c`):
@@ -254,8 +257,8 @@ On the M5, in nanoseconds; a record is `{"id":17,"name":"user number 17",
 |---|---|---|---|
 | `tostr` of an integer | 7 | | |
 | `tostr` of a float | 28 | | |
-| `json.stringify`, a record | 94 | 342 | 98 |
-| `json.parse`, a record | 129 | 340 | 128 |
+| `json.stringify`, a record | **94** | 342 | 98 |
+| `json.parse`, a record | **129** | 340 | **128** |
 
 A float's shortest digits come from integer multiplications by a table of powers
 of ten (Schubfach, `src/core/decimal.c`), with no trial and error; reading one of at
@@ -297,41 +300,30 @@ list of 100 cells `[head, tail]`, as a compiled language's cons list. Each
 message is encoded where it is sent and written by the connection's process,
 with those waiting behind it, in one write; it is decoded where it arrives
 straight into the message the receiver gets. Nanoseconds a call or a message,
-the better of two runs; `nodes.erl` is the same for Erlang/OTP 29's
-distribution. Messages, in 0.21.0 and 0.22.0:
+the best of three runs; `nodes.erl` is the same for Erlang/OTP 29's
+distribution, on the M5:
 
-| | M5: 0.21.0 | M5: 0.22.0 | M5: Erlang | i7: 0.21.0 | i7: 0.22.0 | Ryzen: 0.21.0 | Ryzen: 0.22.0 |
-|---|---|---|---|---|---|---|---|
-| send `[1]` | 1,740 | 241 | 1,820 | 2,440 | 657 | 4,460 | 677 |
-| send 100 integers | 4,380 | 948 | 1,820 | 7,460 | 2,010 | 9,760 | 1,890 |
-| send a map of 20 | 2,970 | 763 | 1,800 | 6,330 | 1,930 | 8,550 | 2,350 |
-| send 100 cells | 8,500 | 2,640 | 1,820 | 20,200 | 6,320 | 20,500 | 7,930 |
+| | MLWSVM, M5 | Erlang, M5 | MLWSVM, i7 | MLWSVM, Ryzen |
+|---|---|---|---|---|
+| call `[1]` | **18,900** | **19,200** | 12,700 | 20,700 |
+| call 100 integers | 20,500 | **17,500** | 18,000 | 26,400 |
+| send `[1]` | **260** | 1,800 | 827 | 679 |
+| send 100 integers | **973** | 1,790 | 1,970 | 1,960 |
+| send a map of 20 | **799** | 1,770 | 2,190 | 2,510 |
+| send 100 cells | 2,730 | **1,810** | 7,330 | 8,360 |
 
-Messages are 3 to 7 times faster than in 0.21.0, in which each was copied as
-objects to the connection's process, encoded there and written alone, and
-copied again where it arrived.
+A small message costs a seventh of Erlang's, whose cost hardly depends on
+what these messages hold; for 100 cells, each an object to encode and to make
+again, Erlang's is lower by a third.
 
 A call is a round trip over TCP: on the M5, a bare ping-pong over the
-loopback interface, in C, takes 13,100 ns, and Erlang's call 20,200. In
-0.22.0 MLWSVM's took about 23,000, since its poller was a thread of its own,
-which woke a worker to run the connection's reader at each end. Now an idle
-worker waits in the poller itself, as Erlang's schedulers do, and runs the
-reader it wakes. Calls, against 0.22.0, the better of two runs, both in one
-session:
-
-| | M5: 0.22.0 | M5: now | i7: 0.22.0 | i7: now | Ryzen: 0.22.0 | Ryzen: now |
-|---|---|---|---|---|---|---|
-| call `[1]` | 22,800 | 18,800 | 22,300 | 12,900 | 42,800 | 19,700 |
-| call 100 integers | 28,900 | 22,000 | 33,200 | 18,000 | 50,100 | 25,200 |
-
-On the M5 a call now adds 5,700 ns to the round trip, where Erlang adds
-7,100. Messages are as they were, within the runs' noise (on the i7, small
-sends' medians of four runs were 5% slower, within a spread of ±15%).
-`bench/connections` is 6% faster on the i7 and 13% on the Ryzen, and
-`pingpong` and `parallel`, which wait for no descriptor, are unchanged.
+loopback interface, in C, takes about 12,000 ns, to which a call of `[1]` adds
+6,900 and Erlang's 7,200. An idle worker waits in the poller itself, as
+Erlang's schedulers do, and runs the connection's reader that it wakes.
 
 A message to a name on the other node (`node.name_pid`, resolved where it
-arrives) costs what one to a pid does: on the M5, 259 ns against 245.
+arrives) costs about a tenth more than one to a pid: on the M5, 285 ns against
+260.
 
 ## The JIT
 
@@ -583,8 +575,8 @@ Measured on the Apple M5 Pro (best of 3; Lua 5.5 for comparison):
 
 | Operation | MLWSVM | Lua 5.5 |
 |---|---|---|
-| A resume and a yield, in a generator loop (5 million) | 177 ms (35 ns each) | 272 ms (`coroutine.wrap`) |
-| Make a coroutine, resume it twice, let it end (1 million) | 230 ms (230 ns each) | 196 ms |
+| A resume and a yield, in a generator loop (5 million) | **177 ms (35 ns each)** | 272 ms (`coroutine.wrap`) |
+| Make a coroutine, resume it twice, let it end (1 million) | 230 ms (230 ns each) | **196 ms** |
 
 A switch swaps about fifteen fields between the process and the coroutine object
 and reloads the frame. It is not on the interpreter's fast path (see item 9

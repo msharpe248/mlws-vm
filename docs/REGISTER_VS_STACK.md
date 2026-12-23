@@ -419,8 +419,8 @@ Time per instruction executed, in nanoseconds (Mac):
 
 | | MLWSVM | Lua 5.5 | JVM `-Xint` | CPython |
 |---|---|---|---|---|
-| `fib` | 1.3 | 1.3 | 1.3 | 1.6 |
-| `loop` | 0.46 | 1.0 | 0.32 | 2.2 |
+| `fib` | **1.3** | **1.3** | **1.3** | 1.6 |
+| `loop` | 0.46 | 1.0 | **0.32** | 2.2 |
 
 ### What the measurements show
 
