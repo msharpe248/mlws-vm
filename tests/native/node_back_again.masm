@@ -46,10 +46,15 @@
     ret R1
 .endf
 
-.func close_later(i64 ticket)
-    ncall "fs.take" (ticket) -> (R1)
+; The first connection, in a process of its own, which it closes with: whether
+; it was taken goes to main, and a message says when to close it.
+.func first(i64 to, i64 port)
+    call knock (port) -> (R1)
+    call hear (R1) -> (R2)
+    mov I2, R2[0]
+    send to, I2
+    recv I3
     sleep 300
-    ncall "fs.close" (R1)
     ret
 .endf
 
@@ -66,17 +71,15 @@
 
 .func main
     call node.start (2, "again", 0) -> (I5)
-    call knock (I5) -> (R10)
-    call hear (R10) -> (R11)
-    mov I1, R11[0]
+    spawn first (PID, I5) -> (I6)
+    recv I1
     ASSERT_TRUE I1
     call settled (1) -> (I2)
     ASSERT_TRUE I2
 
     ; Again, with the old connection there for a while yet: taken once it goes.
     call knock (I5) -> (R12)
-    ncall "fs.give" (R10) -> (I6)
-    spawn close_later (I6)
+    send I6, 0
     call hear (R12) -> (R13)
     ASSERT_NE R13, null, r
     mov I1, R13[0]

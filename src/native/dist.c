@@ -845,10 +845,11 @@ static void n_attach(Process *p, Word *a, Word *r) {
     VM *vm = p->vm;
     uint32_t n = (uint32_t)a[0].i, by = (uint32_t)a[2].i;
     plat_lock(vm->lock);
-    if (!vm->node_route) vm->node_route = xcalloc(MAX_NODE + 1, sizeof *vm->node_route);
     if (!vm->node_route_by) vm->node_route_by = xcalloc(MAX_NODE + 1, sizeof *vm->node_route_by);
     if (!vm->node_reader) vm->node_reader = xcalloc(MAX_NODE + 1, sizeof *vm->node_reader);
-    if (!vm->node_stats) vm->node_stats = xcalloc(MAX_NODE + 1, sizeof *vm->node_stats);
+    /* (these two are read without the lock) */
+    if (!vm->node_stats) __atomic_store_n(&vm->node_stats, xcalloc(MAX_NODE + 1, sizeof *vm->node_stats), __ATOMIC_RELEASE);
+    if (!vm->node_route) __atomic_store_n(&vm->node_route, xcalloc(MAX_NODE + 1, sizeof *vm->node_route), __ATOMIC_RELEASE);
     uint64_t old = __atomic_load_n(&vm->node_route[n], __ATOMIC_ACQUIRE);
     if (old && by > vm->node_route_by[n]) { /* the one that stays is the other */
         plat_unlock(vm->lock);
@@ -856,7 +857,7 @@ static void n_attach(Process *p, Word *a, Word *r) {
         return;
     }
     NodeStats *st = vm->node_stats[n]; /* its counts start again */
-    if (!st) st = vm->node_stats[n] = xcalloc(1, sizeof *st);
+    if (!st) __atomic_store_n(&vm->node_stats[n], st = xcalloc(1, sizeof *st), __ATOMIC_RELEASE);
     atomic_store(&st->sent, 0), atomic_store(&st->received, 0), atomic_store(&st->bytes_out, 0);
     atomic_store(&st->bytes_in, 0), atomic_store(&st->waits, 0);
     st->up_ns = plat_now_ns();
@@ -905,7 +906,8 @@ static void n_detach(Process *p, Word *a, Word *r) {
     VM *vm = p->vm;
     uint32_t n = (uint32_t)a[0].i;
     uint64_t want = a[1].u;
-    if (!vm->node_route || !__atomic_compare_exchange_n(&vm->node_route[n], &want, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    uint64_t *route = vm_node_routes(vm);
+    if (!route || !__atomic_compare_exchange_n(&route[n], &want, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return; /* (not routed by it) */
     sched_node_down(vm, n);
     sched_node_event(vm, n, false);
@@ -930,7 +932,8 @@ static const char *name_arg(Process *p, Word a, const char *fn, uint32_t *n) {
 }
 
 static bool connected_now(const VM *vm, uint32_t n) {
-    return vm->node_route && __atomic_load_n(&vm->node_route[n], __ATOMIC_ACQUIRE);
+    const uint64_t *route = vm_node_routes(vm);
+    return route && __atomic_load_n(&route[n], __ATOMIC_ACQUIRE);
 }
 
 /* The number of the node by this name: this VM's, or a connected node's if
@@ -1191,16 +1194,17 @@ static void n_connected_nodes(Process *p, Word *a, Word *r) {
     (void)a;
     VM *vm = p->vm;
     uint32_t count = 0;
-    for (uint32_t n = 1; vm->node_route && n <= MAX_NODE; n++) count += connected_now(vm, n);
+    for (uint32_t n = 1; vm_node_routes(vm) && n <= MAX_NODE; n++) count += connected_now(vm, n);
     ObjList *l = list_new(p, count);
-    for (uint32_t n = 1; vm->node_route && n <= MAX_NODE && l->len < count; n++)
+    for (uint32_t n = 1; vm_node_routes(vm) && n <= MAX_NODE && l->len < count; n++)
         if (connected_now(vm, n)) list_push(p, l, (Word){.i = n}, T_I64);
     r[0].r = &l->h;
 }
 
 static void n_route(Process *p, Word *a, Word *r) {
     if (a[0].i < 1 || a[0].i > MAX_NODE) vm_trap(p, "E_RANGE", "node.route: a node's number is 1 to %d", MAX_NODE);
-    r[0].u = p->vm->node_route ? __atomic_load_n(&p->vm->node_route[a[0].i], __ATOMIC_ACQUIRE) : 0;
+    const uint64_t *route = vm_node_routes(p->vm);
+    r[0].u = route ? __atomic_load_n(&route[a[0].i], __ATOMIC_ACQUIRE) : 0;
 }
 
 /* A frame for the wire: its length, then the value. */

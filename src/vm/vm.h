@@ -952,6 +952,8 @@ uint64_t sched_slices(const VM *vm); /* total time slices across all workers */
 uint64_t sched_straight(const VM *vm); /* those that went straight on into the next (sched_fast_continue) */
 uint64_t sched_timers_most(const VM *vm); /* the most timers at once */
 bool sched_fast_continue(const Process *p); /* true: worker may stay on p for another slice */
+/* VM.node_route, which the first connection makes while others may look (NULL: none yet). */
+static inline uint64_t *vm_node_routes(const VM *vm) { return __atomic_load_n(&vm->node_route, __ATOMIC_ACQUIRE); }
 /* True if it did not go: its node is being connected; wait (SLICE_BUSY), and send again. */
 bool sched_send(Process *p, uint64_t pid, Word v, uint8_t tag);
 void sched_take_inbox(Process *p); /* move delivered messages into p's mailbox */

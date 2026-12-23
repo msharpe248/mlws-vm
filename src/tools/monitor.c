@@ -362,7 +362,7 @@ static void nodes_json(StrBuf *b, VM *vm) {
     json_str(b, vm->node_name ? vm->node_name : "");
     sb_puts(b, ",\"connected\":[");
     bool first = true;
-    for (uint32_t n = 1; vm->node_route && n <= 65535; n++) {
+    for (uint32_t n = 1; vm_node_routes(vm) && n <= 65535; n++) {
         uint64_t c = __atomic_load_n(&vm->node_route[n], __ATOMIC_ACQUIRE);
         if (!c) continue;
         sb_printf(b, "%s{\"node\":%u,\"name\":", first ? "" : ",", n);
@@ -564,7 +564,7 @@ static void top_text(StrBuf *b, Monitor *mon, VM *vm) {
     mon->last_top_ns = now;
     /* The nodes this VM is connected to: each connection's traffic. */
     bool head = false;
-    for (uint32_t n = 1; vm->node_route && n <= 65535; n++) {
+    for (uint32_t n = 1; vm_node_routes(vm) && n <= 65535; n++) {
         uint64_t c = __atomic_load_n(&vm->node_route[n], __ATOMIC_ACQUIRE);
         if (!c) continue;
         if (!head) {

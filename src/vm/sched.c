@@ -702,19 +702,25 @@ void sched_node_written(Process *p, uint64_t n) {
 #define DIAL_AGAIN_NS 1000000000ull
 
 static uint32_t self_node(VM *vm); /* (below) */
+static uint64_t carrier_of(VM *vm, uint32_t node);
 
 static bool dialable_locked(VM *vm, uint32_t n) {
     return (vm->node_addrs && vm->node_addrs[n].host) || (vm->node_names && vm->node_names[n]);
 }
 
-/* Whether p, sending to node n, which is not connected, is to wait for it to be
- * (and the dialer is asked to, if nobody has). */
+/* Whether p, sending to node n, which was not connected, is to send again: once
+ * it is connected (and the dialer is asked to, if nobody has). */
 static bool dial_wait(Process *p, uint32_t n) {
     VM *vm = p->vm;
     uint64_t dialer = atomic_load(&vm->node_dialer);
     if (p->cb_base || !dialer || !atomic_load(&vm->node_autoconnect) || !n || n > 65535 || n == self_node(vm)) return false;
     bool start = false, wait = false;
     plat_lock(vm->lock);
+    if (carrier_of(vm, n)) { /* it came meanwhile: send again at once */
+        plat_unlock(vm->lock);
+        atomic_store(&p->busy_on, 0);
+        return true;
+    }
     if (!vm->node_dial) vm->node_dial = xcalloc(65536, sizeof *vm->node_dial);
     if (!vm->node_try) vm->node_try = xcalloc(65536, sizeof *vm->node_try);
     uint64_t try_no = 0;
@@ -845,7 +851,7 @@ bool sched_send(Process *p, uint64_t pid, Word v, uint8_t tag) {
         if (node == __atomic_load_n(&vm->node_self, __ATOMIC_ACQUIRE)) {
             pid &= ((uint64_t)1 << NODE_SHIFT) - 1;
         } else {
-            uint64_t carrier = vm->node_route && node <= 65535 ? __atomic_load_n(&vm->node_route[node], __ATOMIC_ACQUIRE) : 0;
+            uint64_t carrier = carrier_of(vm, (uint32_t)node); /* (a pid's node is 16 bits) */
             if (!carrier) { /* not connected: dropped, as to no such process; or sent once it is */
                 return dial_wait(p, (uint32_t)node);
             }
@@ -1006,7 +1012,8 @@ static uint32_t far_node(VM *vm, uint64_t *pid) {
 }
 
 static uint64_t carrier_of(VM *vm, uint32_t node) {
-    return vm->node_route && node <= 65535 ? __atomic_load_n(&vm->node_route[node], __ATOMIC_ACQUIRE) : 0;
+    const uint64_t *route = vm_node_routes(vm);
+    return route && node <= 65535 ? __atomic_load_n(&route[node], __ATOMIC_ACQUIRE) : 0;
 }
 
 /* A pid of this VM as other nodes name it. */
