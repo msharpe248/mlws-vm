@@ -1887,7 +1887,9 @@ reader reads with a timeout of the longer of the two ends' ticktimes
 does. The reader gives each frame to
 `node.take`, which decodes a message straight into the thread's scratch heap
 (`sched_frag`) and delivers that as the message (`sched_node_deliver`), with no
-second copy; any other frame comes back to it as a list. C provides only what
+second copy. It reads the frame twice: first for what the small objects take
+together (`plan_block`), to allocate one block for them, as for a message within
+the VM, then to make them there; any other frame comes back to it as a list. C provides only what
 must be C: the routing above, `node.frame`, `node.take` and `node.decode`, and
 the challenge. The handshake sends each side's number, a
 random nonce and its name (`node.set_name`; empty if it has none), then an HMAC-SHA-256 of the peer's nonce, keyed by the cookie and

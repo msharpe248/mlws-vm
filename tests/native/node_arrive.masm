@@ -1,0 +1,199 @@
+; A message from another VM, as node.take makes it: all its small objects in
+; one block, larger ones outside it. A frame made here for this process
+; arrives as if a node had sent it. Values of every kind keep their contents
+; through collections and once they have grown; maps of every size do, on both
+; sides of what is reserved for one at once; and a frame cut short is refused
+; with nothing delivered.
+.include "std/test.inc"
+
+.struct Item
+    id: i64
+    name: ref
+    next: ref
+.ends
+
+; The frame of a message, [0, this process, v], without its 4-byte length.
+.func frame(ref v) -> ref
+    mov I1, PID
+    lnew R1
+    lpush R1, 0
+    lpush R1, I1
+    lpush R1, v
+    ncall "node.frame" (R1) -> (R2)
+    len I2, R2
+    sub I2, I2, 4
+    bufnew R3, I2
+    mov I3, 0
+1:  bge I3, I2, 2f
+    add I4, I3, 4
+    mov I5, R2[I4]
+    mov R3[I3], I5
+    inc I3
+    jmp 1b
+2:  ret R3
+.endf
+
+.func arrive(ref v) -> ref
+    call frame (v) -> (R1)
+    ncall "node.take" (R1, 1) -> (R2)
+    ASSERT_EQ R2, null, r
+    recv R3
+    ret R3
+.endf
+
+; A map of n strings to structs, there and back, and grown to twice as many.
+.func map_of(i64 n)
+    mnew R9
+    mov I9, 0
+1:  bge I9, n, 2f
+    tostr R1, I9
+    new R2, Item
+    mov R2->Item.id, I9
+    mov R2->Item.name, R1
+    mov R2->Item.next, R9
+    mset R9, R1, R2
+    inc I9
+    jmp 1b
+2:  call arrive (R9) -> (R3)
+    ncall "gc.collect" ()
+    mov I2, n
+    mov I3, 0
+3:  len I1, R3
+    ASSERT_EQ I1, I2
+    mov I9, 0
+4:  bge I9, I2, 5f
+    tostr R1, I9
+    mget R4, R3, R1
+    mov I4, R4->Item.id
+    ASSERT_EQ I4, I9
+    mov R5, R4->Item.next
+    ASSERT_EQ R5, R3, r
+    inc I9
+    jmp 4b
+5:  bnz I3, 7f
+    mov I3, 1
+    mul I2, I2, 2
+    mov I9, n
+6:  bge I9, I2, 3b
+    tostr R1, I9
+    new R2, Item
+    mov R2->Item.id, I9
+    mov R2->Item.next, R3
+    mset R3, R1, R2
+    inc I9
+    jmp 6b
+7:  ret
+.endf
+
+.func shapes
+    lnew R0
+    lpush R0, 42
+    lpush R0, 2.5
+    lpush R0, "a literal"
+    strcat R1, "made", " here"
+    lpush R0, R1
+    lpush R0, R1                       ; (met before)
+    mov R2, null
+    lpush R0, R2
+    lpush R0, 12345678901234567890n
+    lnew R3
+    lpush R0, R3
+    bufnew R4, 0
+    lpush R0, R4
+    anew.i64 R5, 1000                  ; (too large for the block)
+    mov R5[999], 7
+    lpush R0, R5
+    bufnew R6, 5000                    ; (and this)
+    mov R6[4999], 9
+    lpush R0, R6
+    anew.f64 R7, 3
+    mov R7[2], 1.25
+    lpush R0, R7
+    call arrive (R0) -> (R10)
+    ncall "gc.collect" ()
+    len I1, R10
+    ASSERT_EQ I1, 12
+    mov R17, R10[11]
+    mov F2, R17[2]
+    ASSERT_EQ F2, 1.25, f64
+    mov I1, R10[0]
+    ASSERT_EQ I1, 42
+    mov F1, R10[1]
+    ASSERT_EQ F1, 2.5, f64
+    mov R11, R10[3]
+    strcmp I1, R11, "made here"
+    ASSERT_EQ I1, 0
+    mov R12, R10[4]
+    ASSERT_EQ R12, R11, r
+    mov R12, R10[5]
+    ASSERT_EQ R12, null, r
+    mov R13, R10[7]                    ; an empty list and buffer grow
+    lpush R13, 5
+    mov I1, R13[0]
+    ASSERT_EQ I1, 5
+    mov R14, R10[8]
+    bufcat R14, "grown"
+    len I1, R14
+    ASSERT_EQ I1, 5
+    mov R15, R10[9]
+    mov I1, R15[999]
+    ASSERT_EQ I1, 7
+    mov R16, R10[10]
+    mov I1, R16[4999]
+    ASSERT_EQ I1, 9
+    ret
+.endf
+
+; Every length short of the whole is refused, or (while what says that it is
+; a message is not all there) is not one; nothing comes of any.
+.func cut_short
+    lnew R0
+    lpush R0, "text"
+    mnew R1
+    strcat R2, "ke", "y"
+    mset R1, R2, R0
+    lpush R0, R1
+    call frame (R0) -> (R3)
+    len I1, R3
+    mov I2, 0
+1:  bge I2, I1, 4f
+    bufnew R4, I2
+    mov I3, 0
+2:  bge I3, I2, 3f
+    mov I4, R3[I3]
+    mov R4[I3], I4
+    inc I3
+    jmp 2b
+3:  call refused (R4)
+    inc I2
+    jmp 1b
+4:  mlen I5
+    ASSERT_EQ I5, 0
+    ret
+.endf
+
+.func refused(ref bytes)
+.try h
+    ncall "node.take" (bytes, 1) -> (R1)
+.endtry
+    FAIL "a message cut short was taken"
+h:
+    catch R2
+    strcmp I1, R2->Error.code, "E_PARSE"
+    ASSERT_EQ I1, 0
+    ret
+.endf
+
+.func main
+    call shapes
+    call cut_short
+    mov I0, 0
+1:  call map_of (I0)
+    inc I0
+    blt I0, 40, 1b
+    call map_of (1023)
+    call map_of (1024)
+    call map_of (1025)
+    call map_of (3000)
+    ret 0
+.endf

@@ -981,6 +981,7 @@ const NativeDef *natives_env_table(size_t *n);
 /* A value as bytes, in f's heap (p's error if it cannot be), and back, into p's (dist.c). */
 ObjBytes *node_encode_value(Process *p, Process *f, Word v, uint8_t tag);
 uint8_t node_decode_value(Process *p, const uint8_t *s, size_t n, Word *out);
+uint8_t node_decode_message(Process *f, Process *who, const uint8_t *s, size_t n, Word *out); /* into a fragment heap, as a message arrives; who's error */
 uint64_t sched_whereis(VM *vm, const char *name); /* the registry: the pid with a name, or 0 */
 void sched_dial_done(VM *vm, uint32_t node, bool ok); /* a connection came, or a try to make one failed */
 ObjBytes *node_named_frame(Process *p, Process *f, const char *name, Word v, uint8_t tag); /* dist.c: [12, name, value] */

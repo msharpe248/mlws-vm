@@ -348,6 +348,7 @@ enum { NODES = 60 };
 static Obj *node[NODES];
 static uint8_t def_types[3] = {T_I64, T_R, T_R};
 static StructDef unit_def = {.name = "Unit", .module = "unit", .nfields = 3, .types = def_types};
+static bool for_wire; /* graphs that another VM can make: no closures, and a struct it has */
 
 static uint32_t rnd_len(void) { /* mostly short; now and then too much for the block */
     switch (rnd(8)) {
@@ -375,13 +376,15 @@ static Obj *rnd_node(Process *p) {
     }
     case 3: return &array_new(p, T_R, n)->h;
     case 4: {
-        ObjStruct *s = struct_new(p, &unit_def);
+        ObjStruct *s = struct_new(p, for_wire ? &VM_BUILTIN_DEFS[BUILTIN_NODEEVENT] : &unit_def);
         s->fields[0].i = n;
         return &s->h;
     }
     case 5: case 6: return &list_new(p, rnd(2) ? n : 0)->h;
     case 7: return &map_new(p)->h;
-    case 8: return &closure_new(p, (struct Function *)(void *)&unit_def, rnd(5))->h; /* (its code is never looked at) */
+    case 8:
+        if (for_wire) return &map_new(p)->h;
+        return &closure_new(p, (struct Function *)(void *)&unit_def, rnd(5))->h; /* (its code is never looked at) */
     default: return num_from_i64(p, rnd(2) ? T_BIG : T_DEC, (int64_t)rnd(1000) - 500, false);
     }
 }
@@ -406,7 +409,8 @@ static Obj *rnd_graph(Process *p) {
             break;
         }
         case OBJ_STRUCT:
-            for (int k = 1; k < 3; k++) ((ObjStruct *)node[i])->fields[k].r = node[rnd(NODES)];
+            for (uint32_t k = 1; k < ((ObjStruct *)node[i])->def->nfields; k++)
+                if (((ObjStruct *)node[i])->def->types[k] == T_R) ((ObjStruct *)node[i])->fields[k].r = node[rnd(NODES)];
             break;
         case OBJ_LIST:
             for (uint32_t k = 0; k < n; k++) {
@@ -587,9 +591,127 @@ static void test_messages(int graphs) {
     vm_free(vm);
 }
 
-/* A message of more small objects than a block holds: the others come as
- * objects of their own. */
-static void test_huge_message(void) {
+/* A frame's bytes, made into a message in f and taken by b, as from another
+ * VM. False if they are refused, with nothing left behind. */
+static bool arrive(Process *f, Process *b, const uint8_t *s, size_t n, Word *out) {
+    jmp_buf jb;
+    jmp_buf *outer = b->jb;
+    volatile bool ok = false;
+    f->heap = NULL;
+    f->heap_bytes = f->objects_allocated = 0;
+    b->jb = f->jb = &jb;
+    if (!VM_SETJMP(jb)) {
+        node_decode_message(f, b, s, n, out);
+        ok = true;
+    }
+    b->jb = outer;
+    f->jb = NULL;
+    b->exception = NULL; /* (the refusal, which b would keep) */
+    if (ok) gc_adopt(b, f->heap, f->heap_bytes, f->objects_allocated);
+    else gc_free_list(f->heap);
+    f->heap = NULL;
+    f->heap_bytes = f->objects_allocated = 0;
+    return ok;
+}
+
+/* Messages from another VM (src/native/dist.c), which are read twice: once for
+ * the size of their block, once to make them. The same random graphs, each
+ * compared with its original as above; then its bytes cut short, or with some
+ * changed, which are refused or give some value that a collection can walk. */
+static void test_node_messages(int graphs) {
+    VM *vm = vm_new();
+    vm->gc_verify = true;
+    Process *a = proc_new(vm), *b = proc_new(vm), *f = fragment(vm);
+    int bad = 0, objects = 0, refused = 0, taken = 0;
+    for_wire = true;
+    for (int i = 0; i < graphs && bad < 5; i++) {
+        rnd_state = (uint64_t)i;
+        Obj *root = rnd_graph(a);
+        if (i % 50 == 7) { /* a map of more than is reserved for at once */
+            ObjMap *m = map_new(a);
+            for (int k = 0; k < 1000 + (int)rnd(2000); k++) map_set(a, m, (Word){.i = k}, T_I64, (Word){.r = root}, T_R);
+            root = &m->h;
+        }
+        ObjBytes *e = node_encode_value(a, a, (Word){.r = root}, T_R);
+        uint64_t before = b->heap_bytes;
+        Word w = {0};
+        bool ok = arrive(f, b, bytes_data(e), e->len, &w) && same_graph(root, w.r);
+        uint64_t bytes = 0;
+        int small = 0, apart = 0; /* objects that belong in the block, and those of them that are not */
+        for (int k = 0; k < npairs; k++) {
+            const Obj *o = pair[k].b;
+            size_t size = obj_footprint(o);
+            bytes += size;
+            if (size > GC_SMALL_MAX || o->kind == OBJ_BIG || o->kind == OBJ_DEC) continue;
+            small++;
+            apart += !o->slab;
+            CHECK((uintptr_t)o % 16 == 0, "node graph %d: an object at %p", i, (const void *)o);
+        }
+        CHECK(!vm->slabs || small < 2 || !apart, "node graph %d: %d of %d small objects are not in the block", i, apart, small);
+        objects += small;
+        CHECK(!ok || b->heap_bytes - before == bytes, "node graph %d: %llu bytes charged for %llu", i,
+              (unsigned long long)(b->heap_bytes - before), (unsigned long long)bytes);
+        int64_t h = handle_new(b, w.r);
+        for (int round = 0; round < 3 && ok; round++) {
+            b->gc_major_req = round == 1;
+            gc_collect(b);
+            litter(b, 100);
+            ok = same_graph(root, w.r);
+        }
+        for (int k = 0; k < npairs && ok; k++) /* grown out of the block */
+            for (int side = 0; side < 2; side++) {
+                Process *p = side ? b : a;
+                Obj *o = (Obj *)(side ? pair[k].b : pair[k].a);
+                for (int n = 0; n < 1 + k % 40; n++) {
+                    Word v = {.i = n + 1000};
+                    if (o->kind == OBJ_LIST) list_push(p, (ObjList *)o, v, T_I64);
+                    if (o->kind == OBJ_MAP) map_set(p, (ObjMap *)o, v, T_I64, v, T_I64);
+                    if (o->kind == OBJ_BYTES) bytes_append(p, (ObjBytes *)o, "grown", 5);
+                }
+            }
+        gc_collect(b);
+        litter(b, 100);
+        ok = ok && same_graph(root, w.r);
+        CHECK(ok, "node graph %d: what arrives differs", i);
+        if (!ok) bad++;
+        handle_free(b, h);
+        uint8_t *s = xmalloc((size_t)e->len + 1);
+        memcpy(s, bytes_data(e), e->len);
+        s[e->len] = T_I64;
+        CHECK(!arrive(f, b, s, (size_t)e->len + 1, &w), "node graph %d: taken with a byte after it", i);
+        s = xrealloc(s, e->len); /* (just its size, for a memory checker to see a read past it) */
+        for (int k = 0; k < 20; k++) {
+            uint32_t n = k % 4 ? e->len : rnd(e->len);
+            memcpy(s, bytes_data(e), n);
+            for (uint32_t c = k % 4 ? 1 + rnd(3) : 0; c; c--) s[rnd(2) ? rnd(n) : rnd(n < 40 ? n : 40)] = (uint8_t)rnd(rnd(2) ? 20 : 256);
+            if (arrive(f, b, s, n, &w)) {
+                taken++;
+                gc_collect(b);
+            } else {
+                refused++;
+            }
+        }
+        free(s);
+        b->gc_major_req = true;
+        gc_collect(b);
+        CHECK(b->heap_bytes == 0, "node graph %d: %llu bytes left of nothing", i, (unsigned long long)b->heap_bytes);
+        if (i % 16 == 15) {
+            a->gc_major_req = true;
+            gc_collect(a);
+        }
+    }
+    for_wire = false;
+    CHECK(objects > graphs * 5, "only %d small objects from a node", objects);
+    CHECK(refused > graphs * 5 && taken > graphs, "%d damaged messages refused, %d taken", refused, taken);
+    proc_free(f);
+    proc_free(b);
+    proc_free(a);
+    vm_free(vm);
+}
+
+/* A message of more small objects than a block holds, from this VM or from
+ * another: the others come as objects of their own. */
+static void test_huge_message(bool wire) {
     VM *vm = vm_new();
     Process *a = proc_new(vm), *b = proc_new(vm), *f = fragment(vm);
     enum { N = 12000, LEN = 200 };
@@ -599,7 +721,14 @@ static void test_huge_message(void) {
         for (int k = 0; k < LEN; k++) e->data[k].i = i;
         list_push(a, l, (Word){.r = &e->h}, T_R);
     }
-    ObjList *c = deliver(a, f, b, (Word){.r = &l->h}).r;
+    Word w = {.r = &l->h};
+    if (wire) {
+        ObjBytes *e = node_encode_value(a, a, w, T_R);
+        CHECK(arrive(f, b, bytes_data(e), e->len, &w), "a huge message is refused");
+    } else {
+        w = deliver(a, f, b, w);
+    }
+    ObjList *c = w.r;
     int64_t h = handle_new(b, &c->h);
     for (int round = 0; round < 2; round++) {
         int block = 0, bad = 0;
@@ -884,8 +1013,10 @@ int main(void) {
     test_find_line();
     test_short_holes();
     test_blocks_freed();
-    test_huge_message();
+    test_huge_message(false);
+    test_huge_message(true);
     test_messages(2000);
+    test_node_messages(1000);
     test_doubles();
     test_lines();
     test_regex_engines(20000);

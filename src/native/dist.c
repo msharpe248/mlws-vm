@@ -363,6 +363,8 @@ typedef struct {
     Process *who; /* whose error it is when it cannot be (the reader's) */
     const uint8_t *s;
     size_t n, i;
+    unsigned char *block; /* the small objects' (plan_block), of `end` bytes, given out up to `at`; or NULL */
+    uint32_t at, end;
 } Reader;
 
 static MLWS_NORETURN void bad(Reader *r) { vm_trap(r->who, "E_PARSE", "node: a malformed value at offset %zu", r->i); }
@@ -464,6 +466,133 @@ static ObjClosure *get_closure(Reader *r) {
     return c;
 }
 
+/* ---- a message's block ---- *
+ * A message for a process here is made in a fragment heap, to be freed by
+ * another thread. Its small objects are in one block, as a message's within
+ * the VM are (copy.c): with an allocation for each, freed by the receiver, the
+ * reader spent much of its time in malloc, and in the system calls with which
+ * glibc gives memory back and asks for it again. */
+
+/* The entries a map of n is made with room for. (n is only what the sender
+ * says: a large map grows as its entries come.) */
+#define MAP_RESERVE 1024
+static uint32_t map_cap(uint32_t n) {
+    uint32_t cap = n ? 8 : 0;
+    while (cap < n && cap < MAP_RESERVE) cap *= 2;
+    return cap;
+}
+
+/* The size of an object of n bytes or values, with them right after it; 0 for
+ * a kind that is not made in a block. */
+static size_t block_size(uint8_t kind, uint32_t n) {
+    switch (kind) {
+    case OBJ_STRING: return sizeof(ObjString) + (size_t)n + 1;
+    case OBJ_BYTES: return sizeof(ObjBytes) + (size_t)n;
+    case OBJ_ARRAY: return sizeof(ObjArray) + (size_t)n * sizeof(Word);
+    case OBJ_STRUCT: return sizeof(ObjStruct) + (size_t)n * sizeof(Word);
+    case OBJ_LIST: return sizeof(ObjList) + (size_t)n * (sizeof(Word) + 1);
+    case OBJ_MAP: return n > MAP_RESERVE ? 0 : sizeof(ObjMap) + map_storage(map_cap(n));
+    default: return 0;
+    }
+}
+
+/* Whether an object of that size goes in a block with `used` bytes given out
+ * of `max`: asked in the same order, and so answered alike, by plan_block and
+ * by in_block. */
+static bool block_fits(size_t size, uint32_t used, uint32_t max) {
+    return size && size <= GC_SMALL_MAX && used + ((size + 15) & ~(size_t)15) <= max;
+}
+
+/* Read ahead over the next value, for what its small objects take, and make
+ * the block. What is malformed is refused here (bad) or by decode, and a
+ * message with a closure (whose size its function says) has no block. */
+static void plan_block(Reader *r) {
+    if (!r->p->vm->slabs) return;
+    Reader q = *r;
+    uint64_t left = 1, bytes = 0, nobjs = 0;
+    uint32_t used = 0;
+    while (left) {
+        left--;
+        uint8_t tag = get8(&q);
+        if (tag == T_NONE || tag >= T__COUNT || tag == T_P) return;
+        if (!type_is_ref((MlwsType)tag)) {
+            if (q.n - q.i < 8) return;
+            q.i += 8;
+            continue;
+        }
+        uint8_t kind = get8(&q);
+        uint32_t n = 0;
+        switch (kind) {
+        case OBJ_NULL: break;
+        case WIRE_REF: get32(&q); break;
+        case WIRE_INTERNED: case WIRE_INTERNED_BIG: case WIRE_INTERNED_DEC:
+        case OBJ_STRING: case OBJ_BYTES: case OBJ_BIG: case OBJ_DEC: get_span(&q, &n); break;
+        case OBJ_ARRAY:
+            get8(&q);
+            left += n = get_count(&q, 2);
+            break;
+        case OBJ_STRUCT:
+            get_span(&q, &n);
+            get_span(&q, &n);
+            left += n = get_count(&q, 2);
+            break;
+        case OBJ_LIST: left += n = get_count(&q, 2); break;
+        case OBJ_MAP:
+            n = get_count(&q, 4);
+            left += 2 * (uint64_t)n;
+            break;
+        default: return;
+        }
+        size_t size = block_size(kind, n);
+        if (!block_fits(size, used, GC_BLOCK_MAX)) continue;
+        used += (uint32_t)((size + 15) & ~(size_t)15);
+        bytes += size;
+        nobjs++;
+    }
+    if (nobjs < 2) return; /* a block of one is no better than the object */
+    r->block = gc_block_new(used);
+    r->end = used;
+    gc_block_give(r->p, r->block, bytes, nobjs); /* (the heap's now, which frees it if decode traps) */
+}
+
+/* A new object of n bytes or values in the block, those still to be filled in
+ * but for an empty map's index; NULL if it goes elsewhere. */
+static Obj *in_block(Reader *r, uint8_t kind, uint32_t n) {
+    size_t size = r->block ? block_size(kind, n) : 0;
+    if (!block_fits(size, r->at, r->end)) return NULL;
+    Obj *o = gc_block_obj(r->block, r->at, kind, size);
+    r->at += (uint32_t)((size + 15) & ~(size_t)15);
+    memset((char *)o + sizeof(Obj), 0, size - sizeof(Obj));
+    switch (kind) {
+    case OBJ_STRING: ((ObjString *)o)->len = n; break;
+    case OBJ_BYTES: {
+        ObjBytes *b = (ObjBytes *)o;
+        b->len = b->cap = n;
+        b->data = n ? (uint8_t *)(b + 1) : NULL;
+        break;
+    }
+    case OBJ_ARRAY: ((ObjArray *)o)->len = n; break;
+    case OBJ_LIST: {
+        ObjList *l = (ObjList *)o;
+        l->cap = n;
+        l->items = n ? (Word *)(l + 1) : NULL;
+        l->tags = n ? (uint8_t *)(l->items + n) : NULL;
+        break;
+    }
+    case OBJ_MAP: {
+        ObjMap *m = (ObjMap *)o;
+        if (!(m->entry_cap = map_cap(n))) break;
+        m->index_cap = map_index_cap(m->entry_cap);
+        m->entries = (MapEntry *)(m + 1);
+        m->index = (int32_t *)(m->entries + m->entry_cap);
+        map_reindex(m);
+        break;
+    }
+    default: break;
+    }
+    return o;
+}
+
 /* An object: null, a literal, one met before, or a new one, numbered, whose
  * values, if it has any, come next (the frame pushed for it). Nothing collects
  * while a native runs, so what is half made needs no root. */
@@ -491,21 +620,22 @@ static Obj *get_obj(Reader *r, Scratch *s) {
     }
     case OBJ_STRING: {
         const char *t = get_span(r, &n);
-        o = &str_new(p, t, n)->h;
+        if ((o = in_block(r, OBJ_STRING, n))) memcpy(((ObjString *)o)->data, t, n);
+        else o = &str_new(p, t, n)->h;
         break;
     }
     case OBJ_BYTES: {
         const char *t = get_span(r, &n);
-        ObjBytes *b = bytes_new(p, n);
-        if (n) memcpy(b->data, t, n);
-        o = &b->h;
+        if (!(o = in_block(r, OBJ_BYTES, n))) o = &bytes_new(p, n)->h;
+        if (n) memcpy(((ObjBytes *)o)->data, t, n);
         break;
     }
     case OBJ_ARRAY: {
         uint8_t elem = get8(r);
         if (elem >= T__COUNT || elem == T_NONE || elem == T_P) bad(r);
         kids = get_count(r, 2);
-        o = &array_new(p, (MlwsType)elem, kids)->h;
+        if ((o = in_block(r, OBJ_ARRAY, kids))) ((ObjArray *)o)->elem = elem;
+        else o = &array_new(p, (MlwsType)elem, kids)->h;
         break;
     }
     case OBJ_STRUCT: {
@@ -524,16 +654,21 @@ static Obj *get_obj(Reader *r, Scratch *s) {
         free(name);
         kids = get_count(r, 2);
         if (kids != d->nfields) bad(r);
-        o = &struct_new(p, d)->h;
+        if ((o = in_block(r, OBJ_STRUCT, kids))) ((ObjStruct *)o)->def = d;
+        else o = &struct_new(p, d)->h;
         break;
     }
     case OBJ_LIST:
         kids = get_count(r, 2);
-        o = &list_new(p, kids)->h;
+        if (!(o = in_block(r, OBJ_LIST, kids))) o = &list_new(p, kids)->h;
         break;
     case OBJ_MAP:
-        kids = 2 * get_count(r, 4);
-        o = &map_new(p)->h;
+        n = get_count(r, 4);
+        kids = 2 * n;
+        if (!(o = in_block(r, OBJ_MAP, n))) {
+            o = &map_new(p)->h;
+            map_reserve(p, (ObjMap *)o, map_cap(n));
+        }
         break;
     case OBJ_CLOSURE: {
         ObjClosure *c = get_closure(r);
@@ -616,10 +751,24 @@ static uint8_t decode(Reader *r, Word *out, uint32_t first) {
 
 /* A value as bytes, from node_encode_value, back, into p's heap: its tag. */
 uint8_t node_decode_value(Process *p, const uint8_t *s, size_t n, Word *out) {
-    Reader rd = {p, p, s, n, 0};
+    Reader rd = {.p = p, .who = p, .s = s, .n = n};
     uint8_t t = decode(&rd, out, 0);
     if (rd.i != n) bad(&rd);
     return t;
+}
+
+/* The rest of a frame, a message, into r's fragment heap: its tag. */
+static uint8_t decode_message(Reader *r, Word *out, uint32_t first) {
+    plan_block(r);
+    uint8_t t = decode(r, out, first);
+    if (r->i != r->n) bad(r);
+    return t;
+}
+
+/* The same for a value from node_encode_value (tests/unit). */
+uint8_t node_decode_message(Process *f, Process *who, const uint8_t *s, size_t n, Word *out) {
+    Reader rd = {.p = f, .who = who, .s = s, .n = n};
+    return decode_message(&rd, out, 0);
 }
 
 /* ---- natives ---- */
@@ -1081,7 +1230,7 @@ static void n_function(Process *p, Word *a, Word *r) {
 static void n_decode(Process *p, Word *a, Word *r) {
     uint32_t n;
     const uint8_t *s = data_arg(p, a[0], &n);
-    Reader rd = {p, p, s, n, 0};
+    Reader rd = {.p = p, .who = p, .s = s, .n = n};
     Word w;
     uint8_t t = decode(&rd, &w, 0);
     if (t != T_R || rd.i != n) bad(&rd);
@@ -1106,7 +1255,7 @@ static void n_take(Process *p, Word *a, Word *r) {
     static const uint8_t head[] = {T_R, OBJ_LIST, 3, 0, 0, 0, T_I64, 0, 0, 0, 0, 0, 0, 0, 0, T_I64};
     static const uint8_t named[] = {T_R, OBJ_LIST, 3, 0, 0, 0, T_I64, 12, 0, 0, 0, 0, 0, 0, 0, T_R, WIRE_INTERNED};
     if (n >= sizeof named + 4 && !memcmp(s, named, sizeof named)) { /* [12, name, value]: to whoever has the name here */
-        Reader rd = {sched_frag(p->vm), p, s, n, sizeof named};
+        Reader rd = {.p = sched_frag(p->vm), .who = p, .s = s, .n = n, .i = sizeof named};
         uint32_t len;
         const char *at = get_span(&rd, &len);
         char name[PID_NAME_MAX + 1];
@@ -1114,8 +1263,7 @@ static void n_take(Process *p, Word *a, Word *r) {
         memcpy(name, at, len);
         name[len] = 0;
         Word w;
-        uint8_t t = decode(&rd, &w, 1);
-        if (rd.i != n) bad(&rd);
+        uint8_t t = decode_message(&rd, &w, 1);
         if (st) atomic_fetch_add(&st->received, 1);
         sched_node_deliver(p, sched_whereis(p->vm, name), w, t); /* (0: nobody has it: dropped, a Call answered) */
         r[0].r = NULL;
@@ -1127,10 +1275,9 @@ static void n_take(Process *p, Word *a, Word *r) {
     }
     uint64_t pid = 0;
     for (int k = 0; k < 8; k++) pid |= (uint64_t)s[sizeof head + k] << (8 * k);
-    Reader rd = {sched_frag(p->vm), p, s, n, sizeof head + 8};
+    Reader rd = {.p = sched_frag(p->vm), .who = p, .s = s, .n = n, .i = sizeof head + 8};
     Word w;
-    uint8_t t = decode(&rd, &w, 1);
-    if (rd.i != n) bad(&rd);
+    uint8_t t = decode_message(&rd, &w, 1);
     if (st) atomic_fetch_add(&st->received, 1);
     sched_node_deliver(p, pid, w, t);
     r[0].r = NULL;

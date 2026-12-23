@@ -309,12 +309,12 @@ distribution, on the M5:
 | call 100 integers | 20,500 | **17,500** | 18,000 | 26,400 |
 | send `[1]` | **260** | 1,800 | 827 | 679 |
 | send 100 integers | **973** | 1,790 | 1,970 | 1,960 |
-| send a map of 20 | **799** | 1,770 | 2,190 | 2,510 |
-| send 100 cells | 2,730 | **1,810** | 7,330 | 8,360 |
+| send a map of 20 | **789** | 1,770 | 1,930 | 1,720 |
+| send 100 cells | 2,270 | **1,810** | 5,960 | 6,140 |
 
 A small message costs a seventh of Erlang's, whose cost hardly depends on
 what these messages hold; for 100 cells, each an object to encode and to make
-again, Erlang's is lower by a third.
+again, Erlang's is lower by a fifth.
 
 A call is a round trip over TCP: on the M5, a bare ping-pong over the
 loopback interface, in C, takes about 12,000 ns, to which a call of `[1]` adds
