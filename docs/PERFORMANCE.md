@@ -616,6 +616,13 @@ a pointer:
   their own, which a collection walks to free what the dead ones own. With
   nothing kept, a program that allocates 1.6 GB spends 1.4 ms in 20,833
   collections, against 81 ms when each dead object went back on a free list.
+* **Headers are fetched before they are needed.** Marking a heap larger than
+  the caches is mostly waiting for the next object's header. What a scan finds
+  waits in a queue of 16 while its header is fetched. A program that marks a
+  million structs, reached in random order, takes 42% less time on the M5 than
+  when each was marked as it was found, 32% on the i7 and 31% on the Ryzen. A
+  heap laid out in the order it is read gains less, 5 to 10% for a tree, since
+  the processor fetches that by itself.
 * **List storage.** A list keeps its values and their type tags in one block.
   A list made with a capacity of up to 24 has it inside its own allocation, so
   `lnew R0, 4` is one allocation; any other list, or one that outgrows that,

@@ -351,10 +351,15 @@ MINGW* | MSYS* | CYGWIN*) ;;
     for _ in $(seq 1 80); do grep -q '^[0-9][0-9]*$' "$BUSYD/port" && break; perl -e 'select(undef, undef, undef, 0.25)'; done
     perl -e 'alarm 120; exec @ARGV' $BIN run --monitor 127.0.0.1:$PORT tests/tools/_busy/near.masm "$(cat "$BUSYD/port")" < "$BUSYD/in" > "$BUSYD/out" 2>&1 &
     NEAR=$!
+    trap 'kill -9 $FAR 2>/dev/null || true' EXIT # (a stopped one does not end by itself)
     exec 4> "$BUSYD/in"
-    for _ in $(seq 1 80); do grep -q ready "$BUSYD/out" && break; perl -e 'select(undef, undef, undef, 0.25)'; done
+    # A line for near. If it has ended, the write must not end this script too,
+    # as SIGPIPE does, without a word: `wait` says so, with what it printed.
+    tell() { (trap '' PIPE; echo "$1" >&4) >/dev/null 2>&1 || true; }
+    for _ in $(seq 1 80); do grep -Eq '^ready|error|mlwsvm run:' "$BUSYD/out" && break; perl -e 'select(undef, undef, undef, 0.25)'; done
+    grep -q '^ready' "$BUSYD/out" || fail "node back-pressure: near did not start: $(cat "$BUSYD/out")"
     kill -STOP $FAR
-    echo stopped >&4
+    tell stopped
     for _ in $(seq 1 80); do grep -q 'sent while' "$BUSYD/out" && break; perl -e 'select(undef, undef, undef, 0.25)'; done
     if command -v curl >/dev/null 2>&1; then
         NODES=$(curl -sf http://127.0.0.1:$PORT/api/nodes) || NODES="(no answer)"
@@ -362,10 +367,11 @@ MINGW* | MSYS* | CYGWIN*) ;;
         AWAY=$(curl -sf http://127.0.0.1:$PORT/api/proc/1) || AWAY="(no answer)"
     fi
     kill -CONT $FAR
-    echo going >&4
+    tell going
     exec 4>&-
     wait $NEAR || { kill $FAR 2>/dev/null; cat "$BUSYD/out" >&2; fail "node back-pressure: near failed"; }
     kill $FAR 2>/dev/null; wait $FAR 2>/dev/null || true
+    trap - EXIT
     SENT=$(sed -n 's/^sent while stopped: //p' "$BUSYD/out")
     grep -q '^arrived: 2000$' "$BUSYD/out" || fail "node back-pressure: not all arrived: $(cat "$BUSYD/out")"
     [ -n "$SENT" ] && [ "$SENT" -lt 1000 ] || fail "node back-pressure: the sender did not wait: $(cat "$BUSYD/out")"
@@ -879,6 +885,46 @@ if ! echo "$OUT" | grep -q "not in this build"; then
     echo "$OUT" | grep -q "fib.fib" || fail "--profile with --jit on ($OUT)"
     echo "$OUT" | grep -q "^  nothing compiled" || fail "--jit under the profiler compiled something ($OUT)"
 fi
+
+# `mlwsvm top` and a program that ends while it answers: once it has answered,
+# that is the program's end; before, or if it goes on, an error that says what
+# came. A part of an answer is never shown as one.
+at "top"
+TOPD=$(mktemp -d)
+top_ends() { # WHOLE HOW THEN EXIT STDOUT STDERR [top's options]: the last lines printed ("-": none)
+    CASE="top: $OVER $1 $2 $3"; W=$1 H=$2 T=$3 WRC=$4 WOUT=$5 WERR=$6; shift 6
+    : > "$TOPD/port"
+    $BIN run tests/tools/_top/ends.masm "$W" "$H" "$T" $OVER > "$TOPD/port" 2>"$TOPD/server.err" &
+    ENDS=$!
+    i=0
+    until grep -q '^[0-9][0-9]*' "$TOPD/port"; do i=$((i + 1)); [ $i -lt 100 ] && [ ! -s "$TOPD/server.err" ] || fail "$CASE: no port: $(cat "$TOPD/server.err")"; sleep 0.1; done
+    A=127.0.0.1:$(tr -d '\r\n' < "$TOPD/port")
+    [ $OVER = plain ] || A="--ca tests/net/_tls/cert.pem https://localhost:${A#*:}"
+    set +e
+    # shellcheck disable=SC2086
+    $BIN top --interval 20 "$@" $A > "$TOPD/out" 2> "$TOPD/err"; RC=$?
+    set -e
+    kill $ENDS 2>/dev/null || true; wait $ENDS 2>/dev/null || true
+    OUT=$(tail -1 "$TOPD/out" | tr -d '\r'); ERR=$(tail -1 "$TOPD/err" | tr -d '\r' | sed 's/^mlwsvm top: [^ ]*: //')
+    [ $RC = "$WRC" ] && [ "${OUT:--}" = "$WOUT" ] && [ "${ERR:--}" = "$WERR" ] || fail "$CASE $*: exit $RC, '$OUT', '$ERR' $(cat "$TOPD/server.err")"
+    ! grep -q part "$TOPD/out" || fail "$CASE $*: a part shown: $(cat "$TOPD/out")"
+}
+for OVER in plain tls; do
+    [ $OVER = plain ] || [ $HAVE_TLS = 1 ] || continue
+    for how in reset none headers part; do
+        top_ends 2 $how ends 0 "The program has finished." -
+        top_ends 2 $how ends 0 "whole table" - --log
+    done
+    top_ends 0 part ends 1 - "the monitor sent only a part of /top" --once
+done
+OVER=plain
+top_ends 1 none stays 1 "whole table" "the monitor did not answer /top"
+top_ends 1 part stays 1 "whole table" "the monitor sent only a part of /top"
+top_ends 1 slow ends 1 "whole table" "the monitor sent only a part of /top"
+top_ends 0 none ends 1 - "the monitor did not answer /top (one over TLS is https://HOST:PORT)" --once
+top_ends 0 headers ends 1 - "the monitor sent only a part of /log" --log --once
+top_ends 1 none ends 0 "whole table" - --once
+rm -rf "${TOPD:?}"
 
 # --monitor + --hold, then query it
 $BIN run --monitor 127.0.0.1:$PORT --hold examples/workers.masm >/dev/null 2>&1 &

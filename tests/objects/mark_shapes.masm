@@ -1,0 +1,169 @@
+; What a collection finds, for heaps of every width and depth around the 16
+; objects that wait in its marking's queue: 1 to 40 values, each held by a
+; struct, a list, an array, a map or a closure in turn, all of them in one list;
+; and chains as long. Weak references tell what was found: every value held must
+; still be there, with what it held, and every one let go must be gone. Then an
+; old list and an old array of 60, given a new value at each place in turn, which
+; a minor collection finds by looking through the whole of them.
+; no-opt: an inlined function's registers hold their objects until overwritten
+.include "std/test.inc"
+
+.struct Box
+    item: ref
+.ends
+
+; Enough garbage for n more minor collections.
+.func churn(i64 n)
+    ncall "gc.collections" () -> (I1)
+    add I1, I1, n
+1:  lnew R0
+    tostr R1, I1
+    lpush R0, R1
+    ncall "gc.collections" () -> (I2)
+    blt I2, I1, 1b
+    ret
+.endf
+
+; A value: a list of id and a string of it; and a weak reference to it.
+.func value(i64 id) -> (ref, ref)
+    lnew R0
+    lpush R0, id
+    tostr R1, id
+    lpush R0, R1
+    ncall "weak.ref" (R0) -> (R2)
+    ret R0, R2
+.endf
+
+.func kept -> ref
+    ret UP[0]
+.endf
+
+; v, held by a container of a kind.
+.func hold(i64 kind, ref v) -> ref
+    rem I1, kind, 5
+    beq I1, 1, 1f
+    beq I1, 2, 2f
+    beq I1, 3, 3f
+    beq I1, 4, 4f
+    new R1, Box
+    mov R1->Box.item, v
+    ret R1
+1:  lnew R1
+    lpush R1, 7                        ; (a number beside it)
+    lpush R1, v
+    ret R1
+2:  anew.r R1, 3
+    mov R1[2], v
+    ret R1
+3:  mnew R1
+    mset R1, "v", v
+    ret R1
+4:  closure kept (v) -> (R1)
+    ret R1
+.endf
+
+; A list of n holders, weak references to what they hold, and to n values that
+; nothing holds.
+.func wide(i64 n) -> (ref, ref, ref)
+    lnew R0
+    lnew R1
+    lnew R2
+    mov I1, 0
+1:  call value (I1) -> (R3, R4)
+    lpush R1, R4
+    call hold (I1, R3) -> (R5)
+    lpush R0, R5
+    call value (I1) -> (R3, R4)
+    lpush R2, R4
+    inc I1
+    blt I1, n, 1b
+    ret R0, R1, R2
+.endf
+
+; A value at the end of n holders, each in the next.
+.func deep(i64 n) -> (ref, ref)
+    call value (n) -> (R0, R1)
+    mov I1, 0
+1:  call hold (I1, R0) -> (R0)
+    inc I1
+    blt I1, n, 1b
+    ret R0, R1
+.endf
+
+; The weak reference w still gives value id.
+.func alive(ref w, i64 id)
+    ncall "weak.get" (w) -> (R1)
+    mov I1, -1                         ; (gone)
+    bz.r R1, 1f
+    mov I1, R1[0]
+1:  ASSERT_EQ I1, id
+    mov R2, R1[1]
+    tostr R3, id
+    strcmp I1, R2, R3
+    ASSERT_EQ I1, 0
+    ret
+.endf
+
+.func check_wide(ref held, ref gone, i64 n, i64 major)
+    mov I2, 0
+1:  mov R2, held[I2]
+    call alive (R2, I2)
+    bz major, 2f                       ; (a small one may have come while they were made)
+    mov R2, gone[I2]
+    ncall "weak.get" (R2) -> (R3)
+    mov I3, 1
+    bz.r R3, 3f
+    mov I3, 0
+3:  ASSERT_EQ I3, 1
+2:  inc I2
+    blt I2, n, 1b
+    ret
+.endf
+
+.func collect(i64 major)
+    bz major, 1f
+    ncall "gc.collect" ()
+    nop
+    ret
+1:  call churn (2)
+    ret
+.endf
+
+.func main
+    mov I0, 1
+1:  mov I1, 0                          ; minor, then major
+2:  call wide (I0) -> (R0, R1, R2)
+    call deep (I0) -> (R3, R4)
+    call collect (I1)
+    call check_wide (R1, R2, I0, I1)
+    call alive (R4, I0)
+    inc I1
+    ble I1, 1, 2b
+    inc I0
+    ble I0, 40, 1b
+
+    ; Old containers with a new value at each place.
+    lnew R0
+    anew.r R1, 60
+    mov I0, 0
+3:  new R2, Box
+    lpush R0, R2
+    mov R1[I0], R2
+    inc I0
+    blt I0, 60, 3b
+    ncall "gc.collect" ()
+    nop
+    mov I0, 0
+4:  call value (I0) -> (R2, R3)
+    mov R0[I0], R2
+    add I1, I0, 1000
+    call value (I1) -> (R2, R4)
+    mov R1[I0], R2
+    mov R2, null
+    call churn (1)
+    call alive (R3, I0)
+    call alive (R4, I1)
+    inc I0
+    blt I0, 60, 4b
+    ret 0
+.endf

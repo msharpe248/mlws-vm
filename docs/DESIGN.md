@@ -1361,7 +1361,11 @@ remembered objects, and marks no old object):
 
 Marking is iterative: `mark` marks an object and pushes it on
 `markstack`; the loop pops objects and scans them by kind, marking what
-they refer to. An object with nothing to scan is marked without being
+they refer to. What a scan finds is marked a few objects later: it waits in a
+queue of 16 (`Grey`) while its header is fetched from memory, and the loop
+ends when the stack and the queue are both empty. An old object scanned again
+because it was stored into is the exception: most of what it holds is marked
+already, so that is marked at once, the headers fetched 12 elements ahead. An object with nothing to scan is marked without being
 pushed: a string, a byte buffer, a number, an array of numbers, an empty
 list, map or closure, and a struct whose type has no reference field
 (`StructDef.has_refs`, worked out when the type is linked, with

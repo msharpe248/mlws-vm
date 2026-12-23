@@ -226,12 +226,12 @@ collector never has to find roots in the C stack.
 
 Following references could be written as a recursive function, but a long
 list or a deep tree would overflow the C stack. Instead `mark` pushes each
-newly marked object on a mark stack, and a loop pops and scans them. Here
-is `mark`, slightly trimmed:
+newly marked object on a mark stack, and a loop pops and scans them. `mark`
+returns at once for null and for what is marked already, which most of what a
+small collection reaches is; the rest is `mark_found`, slightly trimmed:
 
 ```c
-static void mark(Process *p, Obj *o) {
-    if (!o) return;
+static MLWS_NOINLINE void mark_found(Process *p, Obj *o) {
     ...
     uint8_t f = o->flags;
     if ((f & (OBJF_OLD | OBJF_MARK)) == (OBJF_OLD | p->mark_bit) || (f & OBJF_IMMORTAL)) {
@@ -288,7 +288,21 @@ The `R` bank is the only register bank that can hold a reference, so the
 collector scans exactly those words and ignores the `I`, `F` and `P`
 registers. `scan` then reads each popped object by its kind: a struct's
 fields whose declared type is a reference, a list's elements tagged `T_R`,
-a map's keys and values tagged `T_R`, a closure's captures. Immortal
+a map's keys and values tagged `T_R`, a closure's captures.
+
+What `scan` finds is not marked at once. Marking starts by reading the
+object's header, and in a heap larger than the processor's caches that is a
+wait for memory each time. So `grey` asks for the header to be fetched
+(`MLWS_PREFETCH`) and puts the object in a queue of 16; the one that has
+waited longest comes out and is marked, its header there by now:
+
+```c
+    MLWS_PREFETCH(o);
+    if (g->in - g->out == GREY_MAX) mark(p, g->v[g->out++ % GREY_MAX]);
+    g->v[g->in++ % GREY_MAX] = o;
+```
+
+`drain`, the loop, ends when both the stack and the queue are empty. Immortal
 objects (a module's constant strings, made once and shared by every
 process) are never marked, and so never written.
 
@@ -609,7 +623,7 @@ at the first such collection.
 | The object header and layouts | `struct Obj`, `ObjStruct`, `ObjList`, `ObjMap`, `ObjClosure` in [src/heap/object.h](../../src/heap/object.h) |
 | The allocator's fast path, the write barrier | `gc_alloc`, `gc_write`, `gc_touch` in [src/heap/heap.h](../../src/heap/heap.h) |
 | Chunks, lines and holes | `chunk_new`, `next_hole`, `bump_refill`, `gc_alloc_unaccounted` in [src/heap/gc.c](../../src/heap/gc.c) |
-| Marking | `mark`, `mark_frames`, `mark_segment`, `mark_roots`, `scan`, `drain` in gc.c |
+| Marking | `mark`, `mark_found`, `mark_frames`, `mark_segment`, `mark_roots`, `scan_with`, `grey`, `drain` in gc.c |
 | Collections | `gc_minor`, `gc_major`, `gc_collect`, `gc_threshold`, `recycle_chunks` in gc.c |
 | Checking the barrier | `gc_verify`, `verify_reach` in gc.c |
 | Checked pointers and raw blocks | `proc_segment_fast` in [src/vm/vm.h](../../src/vm/vm.h), `mem_ptr` in [src/vm/interp.c](../../src/vm/interp.c), `proc_alloc` in [src/vm/process.c](../../src/vm/process.c) |

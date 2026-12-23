@@ -638,8 +638,7 @@ static MLWS_COLD void footprint_drift(const Obj *o, size_t fp) {
  * object reads as unmarked; no pass is needed to clear the marks after.
  * Marking also marks the lines an object of the chunks lies on, and counts
  * what it keeps. */
-static void mark(Process *p, Obj *o) {
-    if (!o) return;
+static MLWS_NOINLINE void mark_found(Process *p, Obj *o) {
     if (p->gc_verifying) {
         verify_reach(p, o);
         return;
@@ -685,6 +684,16 @@ static void mark(Process *p, Obj *o) {
         break;
     default: break;
     }
+}
+
+/* Mark o. Most that is reached is marked already (old, to a minor collection):
+ * that is seen here, without a call. */
+static inline void mark(Process *p, Obj *o) {
+    if (!o) return;
+    uint8_t f = o->flags;
+    if (((f & (OBJF_OLD | OBJF_MARK)) == (OBJF_OLD | p->mark_bit) || (f & OBJF_IMMORTAL)) && !(f & OBJF_SHARED) && !p->gc_verifying)
+        return;
+    mark_found(p, o);
 }
 void gc_remember(Process *p, Obj *o) {
     o->flags |= OBJF_REMEMBERED;
@@ -819,12 +828,38 @@ static void weak_finish(Process *p, bool major) {
     p->weak_maps.n = p->weak_refs.n = 0;
 }
 
-static void scan(Process *p, Obj *o) {
+/* What a scan finds waits here for a few objects more before it is marked: its
+ * header is asked of memory when it comes in, and is mostly there when it goes
+ * out. In a heap larger than the caches, marking is mainly waiting for
+ * headers. First in, first out; `drain` empties it. */
+#define GREY_MAX 16
+#define AHEAD 12 /* without a queue, the element whose header is asked for */
+typedef struct Grey {
+    Obj *v[GREY_MAX];
+    uint32_t in, out; /* counted for ever: in - out are waiting */
+} Grey;
+
+static inline void grey(Process *p, Grey *g, Obj *o) {
+    if (!o) return;
+    if (!g) {
+        mark(p, o);
+        return;
+    }
+    MLWS_PREFETCH(o);
+    if (g->in - g->out == GREY_MAX) mark(p, g->v[g->out++ % GREY_MAX]);
+    g->v[g->in++ % GREY_MAX] = o;
+}
+
+/* Mark what o holds: through g, or with g NULL at once. */
+static inline MLWS_ALWAYS_INLINE void scan_with(Process *p, Obj *o, Grey *g) {
     switch (o->kind) {
     case OBJ_ARRAY: {
         ObjArray *a = (ObjArray *)o;
         if (a->elem == T_R)
-            for (uint32_t i = 0; i < a->len; i++) mark(p, a->data[i].r);
+            for (uint32_t i = 0; i < a->len; i++) {
+                if (!g && i + AHEAD < a->len) MLWS_PREFETCH(a->data[i + AHEAD].r);
+                grey(p, g, a->data[i].r);
+            }
         break;
     }
     case OBJ_STRUCT: {
@@ -833,24 +868,27 @@ static void scan(Process *p, Obj *o) {
         if (!def->has_refs) break;
 #if defined(__GNUC__) || defined(__clang__)
         if (def->nfields <= 64) {
-            for (uint64_t m = def->ref_mask; m; m &= m - 1) mark(p, s->fields[__builtin_ctzll(m)].r);
+            for (uint64_t m = def->ref_mask; m; m &= m - 1) grey(p, g, s->fields[__builtin_ctzll(m)].r);
             break;
         }
 #endif
         for (uint32_t i = 0; i < def->nfields; i++)
-            if (type_is_ref(def->types[i])) mark(p, s->fields[i].r);
+            if (type_is_ref(def->types[i])) grey(p, g, s->fields[i].r);
         break;
     }
     case OBJ_LIST: {
         ObjList *l = (ObjList *)o;
         for (uint32_t i = 0; i < l->len; i++)
-            if (l->tags[i] == T_R) mark(p, l->items[i].r);
+            if (l->tags[i] == T_R) {
+                if (!g && i + AHEAD < l->len && l->tags[i + AHEAD] == T_R) MLWS_PREFETCH(l->items[i + AHEAD].r);
+                grey(p, g, l->items[i].r);
+            }
         break;
     }
     case OBJ_CLOSURE: {
         ObjClosure *cl = (ObjClosure *)o;
         for (uint32_t i = 0; i < cl->nup; i++)
-            if (cl->tags[i] == T_R) mark(p, cl->up[i].r);
+            if (cl->tags[i] == T_R) grey(p, g, cl->up[i].r);
         break;
     }
     case OBJ_MAP: {
@@ -862,28 +900,32 @@ static void scan(Process *p, Obj *o) {
         for (uint32_t i = 0; i < m->nentries; i++) {
             MapEntry *e = &m->entries[i];
             if (!e->live) continue;
-            if (e->ktag == T_R) mark(p, e->key.r);
-            if (e->vtag == T_R) mark(p, e->val.r);
+            if (e->ktag == T_R) grey(p, g, e->key.r);
+            if (e->vtag == T_R) grey(p, g, e->val.r);
         }
         break;
     }
     case OBJ_CORO: { /* its own context, or (running) its resumer's */
         ObjCoro *co = (ObjCoro *)o;
-        mark(p, &co->fn->h);
-        if (co->prev) mark(p, &co->prev->h);
+        grey(p, g, &co->fn->h);
+        if (co->prev) grey(p, g, &co->prev->h);
         if (co->status != CO_DEAD) mark_ctx(p, &co->ctx);
         break;
     }
     case OBJ_WEAK: {
         ObjWeak *w = (ObjWeak *)o;
-        if (w->fn) mark(p, w->fn);
-        else if (w->target && (p->gc_verifying || !has_identity(w->target))) mark(p, w->target);
+        if (w->fn) grey(p, g, w->fn);
+        else if (w->target && (p->gc_verifying || !has_identity(w->target))) grey(p, g, w->target);
         else if (w->target) VEC_PUSH(p->weak_refs, o);
         break;
     }
     default: break;
     }
 }
+
+/* The same at once: for an old object that a store has touched, most of whose
+ * contents are marked already, a queue costs more than it saves. */
+static MLWS_NOINLINE void scan(Process *p, Obj *o) { scan_with(p, o, NULL); }
 
 static void mark_segment(Process *p, const Segment *s, uint32_t from_word) {
     uint32_t n = s->size / 8;
@@ -999,8 +1041,18 @@ static void mark_roots(Process *p, uint32_t but_global) {
     }
 }
 
+static void drain_from(Process *p, Grey *g) {
+    for (;;) {
+        if (p->markstack.n) scan_with(p, p->markstack.v[--p->markstack.n], g);
+        else if (g->in != g->out) mark(p, g->v[g->out++ % GREY_MAX]);
+        else break;
+    }
+}
+
 static void drain(Process *p) {
-    while (p->markstack.n) scan(p, p->markstack.v[--p->markstack.n]);
+    Grey g;
+    g.in = g.out = 0;
+    drain_from(p, &g);
 }
 
 /* ---- checking the write barrier (MLWSVM_GC_VERIFY) ----
