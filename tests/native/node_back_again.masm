@@ -1,0 +1,97 @@
+; A node without a name that comes back before this end has seen its old
+; connection close is not taken for another node of its number: the answer
+; waits for the old connection to go (std.node's handshake). One that comes
+; while the old connection stays is refused, and that connection unharmed.
+;
+; The node that comes is played here over a socket, frame by frame, so that
+; its old connection closes when the test says.
+.include "std/test.inc"
+.import std.node as node
+
+.func say(ref conn, ref v)
+    ncall "node.frame" (v) -> (R2)
+    ncall "fs.write" (conn, R2)
+    ret
+.endf
+
+; The next frame's value, or null at the end.
+.func hear(ref conn) -> ref
+    ncall "net.read_frame" (conn) -> (R1)
+    bz.r R1, 1f
+    ncall "node.decode" (R1) -> (R2)
+    ret R2
+1:  ret null
+.endf
+
+; Node 1's half of the handshake, up to where the other end says whether it
+; takes the connection.
+.func knock(i64 port) -> ref
+    ncall "net.connect" ("127.0.0.1", port, 5000) -> (R1)
+    ncall "fs.set_timeout" (R1, 10000)
+    ncall "random.bytes" (32) -> (R2)
+    lnew R3
+    lpush R3, 1
+    lpush R3, R2
+    lpush R3, ""
+    lpush R3, 0
+    call say (R1, R3)
+    call hear (R1) -> (R4)
+    mov R5, R4[1]
+    ncall "node.proof" ("again", "client", R5) -> (R6)
+    lnew R7
+    lpush R7, R6
+    call say (R1, R7)
+    call hear (R1) -> (R8)             ; (its own proof)
+    ASSERT_NE R8, null, r
+    ret R1
+.endf
+
+.func close_later(i64 ticket)
+    ncall "fs.take" (ticket) -> (R1)
+    sleep 300
+    ncall "fs.close" (R1)
+    ret
+.endf
+
+; Whether node 1 is connected, once it is as `want` says, or after 5 s.
+.func settled(i64 want) -> i64
+    mov I3, 0
+1:  call node.connected (1) -> (I2)
+    beq I2, want, 2f
+    sleep 10
+    inc I3
+    blt I3, 500, 1b
+2:  ret I2
+.endf
+
+.func main
+    call node.start (2, "again", 0) -> (I5)
+    call knock (I5) -> (R10)
+    call hear (R10) -> (R11)
+    mov I1, R11[0]
+    ASSERT_TRUE I1
+    call settled (1) -> (I2)
+    ASSERT_TRUE I2
+
+    ; Again, with the old connection there for a while yet: taken once it goes.
+    call knock (I5) -> (R12)
+    ncall "fs.give" (R10) -> (I6)
+    spawn close_later (I6)
+    call hear (R12) -> (R13)
+    ASSERT_NE R13, null, r
+    mov I1, R13[0]
+    ASSERT_TRUE I1
+    call settled (1) -> (I2)
+    ASSERT_TRUE I2
+
+    ; Again, and the old one stays: refused, and node 1 is still connected.
+    call knock (I5) -> (R14)
+    call hear (R14) -> (R15)
+    ASSERT_EQ R15, null, r
+    call node.connected (1) -> (I2)
+    ASSERT_TRUE I2
+    ncall "fs.close" (R12)
+    call settled (0) -> (I2)
+    ASSERT_FALSE I2
+    ret 0
+.endf

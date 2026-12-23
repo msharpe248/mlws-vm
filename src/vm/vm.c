@@ -188,6 +188,7 @@ void vm_free(VM *vm) {
     for (uint32_t n = 0; vm->node_addrs && n <= 65535; n++) free(vm->node_addrs[n].host), free(vm->node_addrs[n].ca);
     free(vm->node_addrs);
     free(vm->node_dial);
+    free(vm->node_try);
     VEC_FREE(vm->dial_waiters);
     for (uint32_t n = 0; vm->node_stats && n <= 65535; n++) free(vm->node_stats[n]);
     free(vm->node_stats);

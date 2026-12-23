@@ -83,12 +83,12 @@ wrappers in `lib/std/*.masm` instead of directly.
 | `node.frame` | r | r | A value as bytes for a connection, with its length. For std.node. |
 | `node.decode` | r | r | A value from a frame's bytes. Untrusted bytes raise E_PARSE, never worse. For std.node. |
 | `node.name_pid` | i64, r | i64 | A pid for whichever process has a name registered on a node (0: this VM) when a message arrives there: for send and proc.call, and to keep. |
-| `node.set_dialer` | i64 | - | std.node's dialer, asked [n] to connect to node n when a message needs it. For std.node. |
+| `node.set_dialer` | i64 | - | std.node's dialer, asked [n, try] to connect to node n when a message needs it. For std.node. |
 | `node.dialer` | - | i64 | std.node's dialer, or 0. For std.node. |
 | `node.auto_connect` | b | - | Whether a send or proc.call to a node not connected, but reached before, waits while it is connected again (true at first). |
 | `node.set_addr` | i64, r, i64, r | - | Where a node was reached (host, port) and how (TLS's authorities, or null: plain), to reach it again. For std.node. |
 | `node.dial_info` | i64 | r | How to reach a node: [name, host or null, port, ca or null], or null. For std.node. |
-| `node.dialed` | i64, b | - | The dialer's try to connect to a node is over (ok or not). For std.node. |
+| `node.dialed` | i64, b, i64 | - | The dialer's try of that number to connect to a node is over (ok or not); nothing if it was over already. For std.node. |
 | `node.set_ticktime` | i64 | - | How long, in ms, a connection may hear nothing before it is taken as down; idle ones tick every quarter of it (0: no ticks). 60000 at first. |
 | `node.ticktime` | - | i64 | node.set_ticktime's value. |
 | `node.written` | i64 | - | The bytes of frames this connection's writer has written, for senders waiting for room. For std.node. |

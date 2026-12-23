@@ -52,6 +52,7 @@
 
 .const CONNECT_TIMEOUT = 5000
 .const HANDSHAKE_TIMEOUT = 10000
+.const OLD_GOES = 2000                 ; how long a node's old connection has to go (handshake)
 
 ; ---- this VM as a node ----
 
@@ -199,7 +200,8 @@
     tagof I2, R2[0]
     bne I2, 6, 2f                      ; (6: an i64, a node's number)
     mov I3, R2[0]
-    spawn dial_for (I3, cookie, R5)
+    mov I4, R2[1]
+    spawn dial_for (I3, I4, cookie, R5)
     jmp 1b
 2:  mov R5, R2[1]
     jmp 1b
@@ -209,8 +211,9 @@
 ; has one, else at the address it was reached at. Then the VM's waiting senders
 ; go on; if it could not be done, or another node is there now, their messages
 ; are dropped.
-.func dial_for(i64 n, ref cookie, ref ca)
-    mov R9, ca                         ; (R1, ca's register, is needed below)
+.func dial_for(i64 n, i64 try, ref cookie, ref ca)
+    mov I9, try                        ; (I1, try's register, is needed below)
+    mov R9, ca                         ; (and R1, ca's)
     call connected (n) -> (I1)
     bnz I1, ok
     ncall "node.dial_info" (n) -> (R1)
@@ -239,10 +242,10 @@ crossed:                               ; n dialed this node at once, and that co
 failed:
     call connected (n) -> (I1)         ; (by another connection meanwhile: both dialed)
     bnz I1, ok
-    ncall "node.dialed" (n, 0)
+    ncall "node.dialed" (n, 0, I9)
     ret
 ok:
-    ncall "node.dialed" (n, 1)
+    ncall "node.dialed" (n, 1, I9)
     ret
 .endf
 
@@ -389,8 +392,19 @@ failed:
     len I3, R8
     blt I3, 3, 1f
     mov R18, R8[2]
-1:  ncall "node.named" (I1, R18) -> (I4)
-    bz I4, taken
+    ; A node that dropped its connection may be back before this end has seen
+    ; the old one close. One without a name cannot be told from another node of
+    ; its number, so the answering end gives the old connection time to go.
+1:  mov I9, 0
+8:  ncall "node.named" (I1, R18) -> (I4)
+    bnz I4, 9f
+    strcmp I7, me, "server"
+    bnz I7, taken
+    bge I9, OLD_GOES, taken
+    sleep 10
+    add I9, I9, 10
+    jmp 8b
+9:
     mov I6, 0                          ; (the peer's ticktime; none from one before ticks)
     blt I3, 4, 2f
     mov I6, R8[3]

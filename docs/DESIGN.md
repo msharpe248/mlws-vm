@@ -1938,10 +1938,16 @@ A send or `proc.call` to a node that is not connected, but whose address
 waits while `std.node`'s dialer connects to it (`dial_wait`, `sched.c`): its
 `busy_on` is a `DIAL_TOKEN`, the `send` instruction ends the slice with
 `SLICE_BUSY` and its pc on itself, and `proc.call` asks `NREQ_DIAL`, which does
-the same with the native run afresh; `VM.node_dial` says the dialer is at it,
+the same with the native run afresh (what was not sent is sent again even if the
+connection came before the sender slept); `VM.node_dial` says the dialer is at it,
 or when its last try failed (none again for a second, meanwhile dropped).
 `sched_dial_done`, from `node.attach` or the dialer's `node.dialed`, wakes the
-senders, who send again. Handshakes are bounded (10 s), and when both nodes
+senders, who send again. Each try has a number (`VM.node_try`), so that what the
+dialer says of one that is over, its connection come and perhaps gone again, is
+ignored. A node may also dial again before the other end has seen the old
+connection close; one with no name cannot be told from another node of its
+number, so the answering end gives the old connection two seconds to go before
+it refuses. Handshakes are bounded (10 s), and when both nodes
 dial each other at once, the answering end decides, before anything goes
 over the connection, by a rule both ends compute alike (`stays_locked`: the
 connection the lower-numbered node dialed stays, or a newer one from the same

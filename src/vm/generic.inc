@@ -808,12 +808,13 @@
             if (t == T_P) vm_trap(p, "E_TYPE", "pointers cannot be sent to another process (they are process-local)");
             p->msgs_sent++;
             atomic_store_explicit(&p->busy_on, 0, memory_order_relaxed);
-            sched_send(p, (uint64_t)pid, v, (uint8_t)t); /* to a finished or unknown process: dropped */
+            bool again = sched_send(p, (uint64_t)pid, v, (uint8_t)t); /* to a finished or unknown process: dropped */
             /* Its node's connection has more than it can write: wait, after the send, until it has less.
-             * Or its node is not connected, and is being: wait, and send again (DIAL_TOKEN). */
+             * Or its node is not connected, and is being: wait, and send again. (It may be by now, and
+             * busy_on 0: what was not sent is still to be.) */
             uint64_t bo = atomic_load_explicit(&p->busy_on, memory_order_relaxed);
-            if (bo && !p->cb_base) {
-                if (bo >> 63) {
+            if (again || (bo && !p->cb_base)) {
+                if (again) {
                     fr->pc--;
                     p->insns--;
                     p->msgs_sent--;

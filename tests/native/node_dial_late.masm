@@ -1,0 +1,108 @@
+; A try to connect to a node is over once: what the dialer says of it later is
+; about nothing (node.dialed). A connection that a message waited for may end
+; at once, before the dialer has said how its try went, and killed with it, the
+; dialer's process says that it failed. That must neither end the next try, for
+; the next message, nor stop one from being made.
+;
+; This process is the dialer here, and a process that only takes what it is
+; sent is the connection's writer, so that each step comes in the order that
+; shows it.
+.include "std/test.inc"
+
+.func writer(i64 to)
+1:  recv R0
+    send to, "written"
+    jmp 1b
+.endf
+
+; Sends x to a process of node 2, which waits for a connection, then says so.
+.func sender(i64 to, i64 far)
+    send far, "x"
+    send to, "sent"
+    ret
+.endf
+
+; The next message is the string s.
+.func expect(ref s)
+    recvt R1, 10000, 1f
+    typeof I1, R1
+    ASSERT_EQ I1, 1                    ; (1: a string)
+    strcmp I1, R1, s
+    ASSERT_EQ I1, 0
+    ret
+1:  FAIL "nothing came"
+    ret
+.endf
+
+; The dialer is asked for node 2: the try's number.
+.func asked -> i64
+    recvt R1, 10000, 1f
+    typeof I1, R1
+    ASSERT_EQ I1, 5                    ; (5: a list)
+    mov I2, R1[0]
+    ASSERT_EQ I2, 2
+    mov I3, R1[1]
+    ret I3
+1:  FAIL "the dialer was not asked"
+    ret 0
+.endf
+
+.func quiet
+    recvt R1, 200, 1f
+    FAIL "a message too many"
+1:  ret
+.endf
+
+.func both                             ; what was sent is written, in either order
+    recvt R1, 10000, 1f
+    recvt R2, 10000, 1f
+    strcmp I1, R1, R2
+    ASSERT_NE I1, 0
+    ret
+1:  FAIL "the message did not go"
+    ret
+.endf
+
+.func main
+    ncall "node.set_self" (1)
+    ncall "node.set_addr" (2, "nowhere", 1, null)
+    ncall "node.set_dialer" (PID)
+    mov I5, 2
+    shl I5, I5, 48
+    or I5, I5, 1                       ; process 1 of node 2
+    spawn writer (PID) -> (I6)
+
+    ; The first message's connection comes, and goes.
+    spawn sender (PID, I5)
+    call asked () -> (I1)
+    ncall "node.attach" (2, I6, 1) -> (I2)
+    ASSERT_TRUE I2
+    call both ()
+    ncall "node.detach" (2, I6)
+
+    ; Then its dialer says that it failed: the next message asks all the same.
+    ncall "node.dialed" (2, 0, I1)
+    spawn sender (PID, I5)
+    call asked () -> (I3)
+    ASSERT_NE I3, I1
+
+    ; Said again, it does not end this try either, nor does that it went well.
+    ncall "node.dialed" (2, 0, I1)
+    ncall "node.dialed" (2, 1, I1)
+    call quiet ()
+    ncall "node.attach" (2, I6, 1) -> (I2)
+    ASSERT_TRUE I2
+    call both ()
+    ncall "node.detach" (2, I6)
+
+    ; A try that did fail ends the wait, its message dropped, and for a second
+    ; no other is made.
+    spawn sender (PID, I5)
+    call asked () -> (I1)
+    ncall "node.dialed" (2, 0, I1)
+    call expect ("sent")
+    spawn sender (PID, I5)
+    call expect ("sent")
+    call quiet ()
+    ret 0
+.endf

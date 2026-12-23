@@ -375,6 +375,7 @@ of the instructions in call-heavy code.
 | M134 | Finding a byte a word at a time, as C libraries' `memchr` and `strlen` do (*Hacker's Delight*, chapter 6); Immix's line marks, a byte each, which make it one exclusive-or and a count of trailing zeros |
 | M135 | Boehm's prefetch on grey (*Reducing Garbage Collector Cache Misses*, ISMM 2000), and the first-in, first-out queue in front of the mark stack that makes it pay (Cher, Hosking and Vitek, *Software Prefetching for Mark-Sweep Garbage Collection*, ASPLOS 2004), which OCaml's collector has too |
 | M136 | BEAM's distribution, which goes over a term that arrives for its decoded size before it decodes it into one heap fragment |
+| M137 | Erlang's connection ids (`erts_internal:abort_pending_connection/2`), by which giving up on one try to connect to a node cannot end another |
 | Platforms | The BSDs' `sysctl` executable paths and `EAI_NODATA`; Debian multiarch and QEMU user-mode emulation for testing 32-bit and big-endian hosts; WebAssembly's little-endian memory; ctypes' and Rust's host-sized C types; MinGW's `__mingw_setjmp`, which does not unwind, for the JIT on Windows arm64 |
 
 ## References

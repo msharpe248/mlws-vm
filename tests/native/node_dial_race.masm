@@ -1,0 +1,71 @@
+; A message that waits for its node to be connected goes when it is, however
+; soon that is: the connection may come before the sender has gone to sleep.
+; Eight processes each send to a node of their own, which is not connected at
+; any of their messages. The dialer, busy with them all and so mostly running
+; beside them, connects a node at once (with a process that takes the frames
+; in place of a connection's writer), and once the message has come its sender
+; takes the connection down again.
+.include "std/test.inc"
+
+.const SENDERS = 8
+.const ROUNDS = 4000
+
+.func writer
+    recv I1                            ; its sender
+1:  recv R0
+    send I1, 1
+    jmp 1b
+.endf
+
+.func dialer(ref writers)              ; the writer of node n at n - 2
+1:  recv R1                            ; [n, the try's number]
+    mov I1, R1[0]
+    sub I2, I1, 2
+    mov I3, writers[I2]
+    ncall "node.attach" (I1, I3, 1) -> (I4)
+    jmp 1b
+.endf
+
+.func sender(i64 to, i64 node, i64 writer)
+    send writer, PID
+    mov I5, node
+    shl I5, I5, 48
+    or I5, I5, 1                       ; process 1 of its node
+    mov I6, 0
+1:  send I5, I6
+    recvt I7, 10000, lost
+    ncall "node.detach" (node, writer)
+    inc I6
+    blt I6, ROUNDS, 1b
+    send to, -1
+    ret
+lost:
+    send to, I6
+    ret
+.endf
+
+.func main
+    ncall "node.set_self" (1)
+    lnew R1
+    mov I0, 0
+1:  spawn writer () -> (I1)
+    lpush R1, I1
+    add I2, I0, 2
+    ncall "node.set_addr" (I2, "nowhere", 1, null)
+    inc I0
+    blt I0, SENDERS, 1b
+    spawn dialer (R1) -> (I3)
+    ncall "node.set_dialer" (I3)
+    mov I0, 0
+2:  add I2, I0, 2
+    mov I1, R1[I0]
+    spawn sender (PID, I2, I1)
+    inc I0
+    blt I0, SENDERS, 2b
+    mov I0, 0
+3:  recv I4                            ; -1, or the number of the message that was lost
+    ASSERT_EQ I4, -1
+    inc I0
+    blt I0, SENDERS, 3b
+    ret 0
+.endf

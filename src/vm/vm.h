@@ -318,6 +318,8 @@ typedef struct VM {
     _Atomic bool node_autoconnect;
     struct NodeAddr { char *host; int64_t port; char *ca; } *node_addrs; /* [lock] (ca: TLS's authorities, or NULL: plain) */
     uint64_t *node_dial;     /* [lock] (NODE_DIALING while the dialer tries) */
+    uint64_t *node_try;      /* [lock] the number of the last try to connect to each node, from node_tries */
+    uint64_t node_tries;     /* [lock] */
     VEC(struct DialWait { uint32_t node; uint64_t pid; }) dial_waiters; /* [lock] */
     VEC(uint64_t) node_watchers; /* [lock] processes told of each connection that comes or goes (node.watch) */
     VEC(struct ModWatch { char *name; uint64_t pid; }) mod_watchers; /* [lock] processes told of each reload of a module (module.watch) */
@@ -950,7 +952,8 @@ uint64_t sched_slices(const VM *vm); /* total time slices across all workers */
 uint64_t sched_straight(const VM *vm); /* those that went straight on into the next (sched_fast_continue) */
 uint64_t sched_timers_most(const VM *vm); /* the most timers at once */
 bool sched_fast_continue(const Process *p); /* true: worker may stay on p for another slice */
-void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag);
+/* True if it did not go: its node is being connected; wait (SLICE_BUSY), and send again. */
+bool sched_send(Process *p, uint64_t pid, Word v, uint8_t tag);
 void sched_take_inbox(Process *p); /* move delivered messages into p's mailbox */
 void sched_kill(Process *p, uint64_t pid, const char *code, const char *msg);
 void sched_link(Process *p, uint64_t pid);
@@ -983,7 +986,7 @@ ObjBytes *node_encode_value(Process *p, Process *f, Word v, uint8_t tag);
 uint8_t node_decode_value(Process *p, const uint8_t *s, size_t n, Word *out);
 uint8_t node_decode_message(Process *f, Process *who, const uint8_t *s, size_t n, Word *out); /* into a fragment heap, as a message arrives; who's error */
 uint64_t sched_whereis(VM *vm, const char *name); /* the registry: the pid with a name, or 0 */
-void sched_dial_done(VM *vm, uint32_t node, bool ok); /* a connection came, or a try to make one failed */
+void sched_dial_done(VM *vm, uint32_t node, uint64_t try_no, bool ok); /* a connection came (try 0), or a try to make one is over */
 ObjBytes *node_named_frame(Process *p, Process *f, const char *name, Word v, uint8_t tag); /* dist.c: [12, name, value] */
 NodeStats *node_stats_of(VM *vm, uint32_t node); /* dist.c: NULL before its first connection */
 void sched_node_down(VM *vm, uint32_t node);

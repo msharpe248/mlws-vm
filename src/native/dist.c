@@ -872,7 +872,7 @@ static void n_attach(Process *p, Word *a, Word *r) {
     } else {
         sched_node_event(vm, n, true);
     }
-    sched_dial_done(vm, n, true); /* (senders waiting for it go on: it is routed now) */
+    sched_dial_done(vm, n, 0, true); /* (senders waiting for it go on: it is routed now) */
     r[0].i = 1;
 }
 
@@ -1044,7 +1044,7 @@ static void n_named(Process *p, Word *a, Word *r) {
 
 /* ---- connecting when a message needs it (sched.c, dial_wait) ---- */
 
-/* node.set_dialer(pid): std.node's dialer, asked [n] to connect to node n. */
+/* node.set_dialer(pid): std.node's dialer, asked [n, try] to connect to node n. */
 static void n_set_dialer(Process *p, Word *a, Word *r) {
     (void)r;
     no_caps(p, "node.set_dialer");
@@ -1113,11 +1113,12 @@ static void n_dial_info(Process *p, Word *a, Word *r) {
     list_push(p, l, (Word){.r = tls ? &str_new(p, ca, strlen(ca))->h : NULL}, T_R);
 }
 
-/* node.dialed(n, ok): the dialer's try to connect to node n is over. */
+/* node.dialed(n, ok, try): the dialer's try to connect to node n is over (if
+ * it was not already: dial_wait). */
 static void n_dialed(Process *p, Word *a, Word *r) {
     (void)r;
     no_caps(p, "node.dialed");
-    sched_dial_done(p->vm, (uint32_t)a[0].i, a[1].i != 0);
+    if (a[2].i > 0) sched_dial_done(p->vm, (uint32_t)a[0].i, a[2].u, a[1].i != 0);
 }
 
 /* node.set_ticktime(ms): a connection that hears nothing for this long is
@@ -1372,12 +1373,12 @@ static const NativeDef NODE_NATIVES[] = {
     N("node.frame", 1, T(T_R), 1, T(T_R), n_frame, "A value as bytes for a connection, with its length. For std.node."),
     N("node.decode", 1, T(T_R), 1, T(T_R), n_decode, "A value from a frame's bytes. Untrusted bytes raise E_PARSE, never worse. For std.node."),
     N("node.name_pid", 2, T(T_I64, T_R), 1, T(T_I64), n_name_pid, "A pid for whichever process has a name registered on a node (0: this VM) when a message arrives there: for send and proc.call, and to keep."),
-    N("node.set_dialer", 1, T(T_I64), 0, T(0), n_set_dialer, "std.node's dialer, asked [n] to connect to node n when a message needs it. For std.node."),
+    N("node.set_dialer", 1, T(T_I64), 0, T(0), n_set_dialer, "std.node's dialer, asked [n, try] to connect to node n when a message needs it. For std.node."),
     N("node.dialer", 0, T(0), 1, T(T_I64), n_dialer, "std.node's dialer, or 0. For std.node."),
     N("node.auto_connect", 1, T(T_B), 0, T(0), n_auto_connect, "Whether a send or proc.call to a node not connected, but reached before, waits while it is connected again (true at first)."),
     N("node.set_addr", 4, T(T_I64, T_R, T_I64, T_R), 0, T(0), n_set_addr, "Where a node was reached (host, port) and how (TLS's authorities, or null: plain), to reach it again. For std.node."),
     N("node.dial_info", 1, T(T_I64), 1, T(T_R), n_dial_info, "How to reach a node: [name, host or null, port, ca or null], or null. For std.node."),
-    N("node.dialed", 2, T(T_I64, T_B), 0, T(0), n_dialed, "The dialer's try to connect to a node is over (ok or not). For std.node."),
+    N("node.dialed", 3, T(T_I64, T_B, T_I64), 0, T(0), n_dialed, "The dialer's try of that number to connect to a node is over (ok or not); nothing if it was over already. For std.node."),
     N("node.set_ticktime", 1, T(T_I64), 0, T(0), n_set_ticktime, "How long, in ms, a connection may hear nothing before it is taken as down; idle ones tick every quarter of it (0: no ticks). 60000 at first."),
     N("node.ticktime", 0, T(0), 1, T(T_I64), n_ticktime, "node.set_ticktime's value."),
     N("node.written", 1, T(T_I64), 0, T(0), n_written, "The bytes of frames this connection's writer has written, for senders waiting for room. For std.node."),

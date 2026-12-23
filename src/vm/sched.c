@@ -693,7 +693,11 @@ void sched_node_written(Process *p, uint64_t n) {
  * connection (SLICE_BUSY), its busy_on a DIAL_TOKEN, and goes on when the
  * connection comes or the try fails (sched_dial_done), or after BUSY_WAIT_NS,
  * when it simply looks again. A try that failed is not made again for
- * DIAL_AGAIN_NS: a send meanwhile is dropped, as to a node not connected. */
+ * DIAL_AGAIN_NS: a send meanwhile is dropped, as to a node not connected.
+ * A try is over when the connection comes, and the dialer's word on it may be
+ * later than that: the connection may have gone again, with the dialer's
+ * process killed before it could say that it went well, and the next try begun.
+ * So each try has a number, and what is said of one that is over is ignored. */
 #define DIAL_TOKEN(n) ((uint64_t)1 << 63 | (n))
 #define DIAL_AGAIN_NS 1000000000ull
 
@@ -712,10 +716,16 @@ static bool dial_wait(Process *p, uint32_t n) {
     bool start = false, wait = false;
     plat_lock(vm->lock);
     if (!vm->node_dial) vm->node_dial = xcalloc(65536, sizeof *vm->node_dial);
+    if (!vm->node_try) vm->node_try = xcalloc(65536, sizeof *vm->node_try);
+    uint64_t try_no = 0;
     if (dialable_locked(vm, n)) {
         uint64_t st = vm->node_dial[n];
         if (st == NODE_DIALING) wait = true;
-        else if (!st || plat_now_ns() - st >= DIAL_AGAIN_NS) vm->node_dial[n] = NODE_DIALING, start = wait = true;
+        else if (!st || plat_now_ns() - st >= DIAL_AGAIN_NS) {
+            vm->node_dial[n] = NODE_DIALING;
+            vm->node_try[n] = try_no = ++vm->node_tries;
+            start = wait = true;
+        }
     }
     if (wait) {
         atomic_store(&p->busy_on, DIAL_TOKEN(n));
@@ -723,11 +733,12 @@ static bool dial_wait(Process *p, uint32_t n) {
         VEC_PUSH(vm->dial_waiters, w);
     }
     plat_unlock(vm->lock);
-    if (start) { /* [n] to the dialer */
+    if (start) { /* [n, try] to the dialer */
         Process *f = my_frag(vm->sched);
         frag_reset(f);
-        ObjList *l = list_new(f, 1);
+        ObjList *l = list_new(f, 2);
         list_push(f, l, (Word){.i = n}, T_I64);
+        list_push(f, l, (Word){.u = try_no}, T_I64);
         InMsg m = frag_take(f, (Word){.r = &l->h}, T_R);
         deliver(vm->sched, dialer, &m);
     }
@@ -736,10 +747,14 @@ static bool dial_wait(Process *p, uint32_t n) {
 
 static void busy_wake(Sched *s, PidVec *v, uint64_t carrier);
 
-void sched_dial_done(VM *vm, uint32_t n, bool ok) {
+void sched_dial_done(VM *vm, uint32_t n, uint64_t try_no, bool ok) {
     if (!n || n > 65535) return;
     PidVec v = {0};
     plat_lock(vm->lock);
+    if (try_no && (!vm->node_dial || vm->node_dial[n] != NODE_DIALING || vm->node_try[n] != try_no)) { /* over already */
+        plat_unlock(vm->lock);
+        return;
+    }
     if (vm->node_dial) vm->node_dial[n] = ok ? 0 : (plat_now_ns() | 2);
     for (size_t i = 0; i < vm->dial_waiters.n; i++)
         if (vm->dial_waiters.v[i].node == n) {
@@ -821,7 +836,7 @@ static void send_far(Process *p, uint64_t carrier, uint64_t pid, Word v, uint8_t
     plat_unlock(to->lock);
 }
 
-void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag) {
+bool sched_send(Process *p, uint64_t pid, Word v, uint8_t tag) {
     proc_reach(p, "send");
     Sched *s = p->vm->sched;
     uint64_t node = pid >> NODE_SHIFT;
@@ -832,14 +847,13 @@ void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag) {
         } else {
             uint64_t carrier = vm->node_route && node <= 65535 ? __atomic_load_n(&vm->node_route[node], __ATOMIC_ACQUIRE) : 0;
             if (!carrier) { /* not connected: dropped, as to no such process; or sent once it is */
-                dial_wait(p, (uint32_t)node);
-                return;
+                return dial_wait(p, (uint32_t)node);
             }
             send_far(p, carrier, pid, v, tag);
-            return;
+            return false;
         }
     }
-    if (pid & PID_NAMED && !(pid = named_here(p->vm, pid))) return; /* a name nobody has here: dropped */
+    if (pid & PID_NAMED && !(pid = named_here(p->vm, pid))) return false; /* a name nobody has here: dropped */
     InMsg m = {v, tag, NULL, 0, 0};
     Process *to = pin(s, pid);
     if (to && accepts(to) && to->mcount < to->quota[QUOTA_MAILBOX] && type_is_ref(tag) && v.r) {
@@ -854,7 +868,7 @@ void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag) {
     if (!to || !accepts(to)) { /* finished or unknown: dropped */
         if (to) plat_unlock(to->lock);
         gc_free_list(m.objs);
-        return;
+        return false;
     }
     if (to->mcount >= to->quota[QUOTA_MAILBOX]) {
         plat_unlock(to->lock);
@@ -863,6 +877,7 @@ void sched_send(Process *p, uint64_t pid, Word v, uint8_t tag) {
     }
     push_locked(s, to, &m);
     plat_unlock(to->lock);
+    return false;
 }
 
 static void take_inbox_locked(Process *p) {
